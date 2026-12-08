@@ -13,6 +13,7 @@ internal sealed class Recorder
     private int lastMoveY = int.MinValue;
     private bool recordMouseMove = true;
     private long lastMoveRecordMs = -1;
+    private readonly bool[] heldKeys = new bool[256];
 
     internal bool IsRecording { get { return recording; } }
     internal int Count { get { return events.Count; } }
@@ -38,6 +39,12 @@ internal sealed class Recorder
         return false;
     }
 
+    internal void Retarget(IntPtr windowForClientCoords)
+    {
+        if (!recording || windowForClientCoords == IntPtr.Zero) return;
+        targetWindow = windowForClientCoords;
+    }
+
     internal void Start(CoordMode mode, IntPtr windowForClientCoords)
     {
         events.Clear();
@@ -48,6 +55,39 @@ internal sealed class Recorder
         lastMoveX = int.MinValue;
         lastMoveY = int.MinValue;
         lastMoveRecordMs = -1;
+        Array.Clear(heldKeys, 0, heldKeys.Length);
+    }
+
+    // 热键按下时修饰键往往已经按住。把这些键补进脚本，后面的 Ctrl/Alt 组合才能录全。
+    internal void SeedHeldModifiers(long nowMs)
+    {
+        if (!recording) return;
+        SeedIfDown(0xA2, false, nowMs);
+        SeedIfDown(0xA3, true, nowMs);
+        if (!heldKeys[0xA2] && !heldKeys[0xA3]) SeedIfDown(0x11, false, nowMs);
+        SeedIfDown(0xA4, false, nowMs);
+        SeedIfDown(0xA5, true, nowMs);
+        if (!heldKeys[0xA4] && !heldKeys[0xA5]) SeedIfDown(0x12, false, nowMs);
+        SeedIfDown(0xA0, false, nowMs);
+        SeedIfDown(0xA1, false, nowMs);
+        if (!heldKeys[0xA0] && !heldKeys[0xA1]) SeedIfDown(0x10, false, nowMs);
+        SeedIfDown(0x5B, false, nowMs);
+        SeedIfDown(0x5C, true, nowMs);
+    }
+
+    private void SeedIfDown(int vk, bool extended, long nowMs)
+    {
+        if (vk < 0 || vk > 255 || heldKeys[vk] || IsControlHotkey(vk)) return;
+        if ((Native.GetAsyncKeyState(vk) & 0x8000) == 0) return;
+        heldKeys[vk] = true;
+        Append(new MacroEvent
+        {
+            T = Timestamp(nowMs),
+            Type = MacroEventType.KeyDown,
+            Vk = vk,
+            Scan = 0,
+            Ext = extended
+        });
     }
 
     internal List<MacroEvent> Stop()
@@ -66,6 +106,17 @@ internal sealed class Recorder
         bool down = message == Native.WmKeyDown || message == Native.WmSysKeyDown;
         bool up = message == Native.WmKeyUp || message == Native.WmSysKeyUp;
         if (!down && !up) return false;
+        if (vk < 0 || vk > 255) return false;
+        if (down)
+        {
+            if (heldKeys[vk]) return true;
+            heldKeys[vk] = true;
+        }
+        else
+        {
+            if (!heldKeys[vk]) return false;
+            heldKeys[vk] = false;
+        }
         Append(new MacroEvent
         {
             T = Timestamp(nowMs),

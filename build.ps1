@@ -16,14 +16,22 @@ $sources = @(
     (Join-Path $PSScriptRoot 'Program.cs')
 )
 $output = Join-Path $PSScriptRoot 'KeyMacro.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 `
-    /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
-    "/out:$output" $sources
+$testExe = Join-Path $PSScriptRoot 'KeyMacro.selftest.exe'
+$manifest = Join-Path $PSScriptRoot 'app.manifest'
+$cscArgs = @(
+    '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll'
+)
+& $compiler @cscArgs "/out:$testExe" $sources
 if ($LASTEXITCODE -ne 0) { throw "Compile failed: $LASTEXITCODE" }
 $report = Join-Path $PSScriptRoot 'self-test.txt'
-$test = Start-Process -FilePath $output -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
+$test = Start-Process -FilePath $testExe -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
 if ($test.ExitCode -ne 0) { throw "Self-test failed: $report" }
 Get-Content -LiteralPath $report
+Remove-Item -LiteralPath $testExe -Force -ErrorAction SilentlyContinue
+# 正式包请求管理员：否则录不到同样以管理员运行的前台程序
+& $compiler @cscArgs "/win32manifest:$manifest" "/out:$output" $sources
+if ($LASTEXITCODE -ne 0) { throw "Compile failed: $LASTEXITCODE" }
 
 # 从 Program.cs 读出版本号，便于发布命名
 $version = '0.1.0'

@@ -147,8 +147,39 @@ internal static class Native
     [DllImport("user32.dll")]
     internal static extern int GetSystemMetrics(int index);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern IntPtr GetModuleHandle(string name);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr WindowFromPoint(Point point);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+    [DllImport("user32.dll")]
+    internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    internal const uint GaRoot = 2;
+
+    // 低级钩子必须带本进程模块句柄。传空句柄时，部分系统只在本窗口处于前台时才回调。
+    internal static IntPtr HookModule()
+    {
+        try
+        {
+            using (System.Diagnostics.Process process = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                System.Diagnostics.ProcessModule module = process.MainModule;
+                if (module != null && !string.IsNullOrEmpty(module.ModuleName))
+                {
+                    IntPtr handle = GetModuleHandle(module.ModuleName);
+                    if (handle != IntPtr.Zero) return handle;
+                }
+            }
+        }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+        return GetModuleHandle(null);
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern uint SendInput(uint count, Input[] inputs, int size);

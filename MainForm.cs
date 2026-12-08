@@ -57,6 +57,7 @@ internal sealed class MainForm : Form
     private AppState state = AppState.Idle;
     private string currentPath;
     private bool refreshingUi;
+    private long lastRecordStatusMs;
     private int dragEventIndex = -1;
     private int dragHighlightIndex = -1;
     private int insertLineEventIndex = -1;
@@ -845,7 +846,8 @@ internal sealed class MainForm : Form
         switch (state)
         {
             case AppState.Recording:
-                status.Text = "录制中" + string.Format(CultureInfo.InvariantCulture, " · 已捕获 {0}", recorder.Count);
+                status.Text = string.Format(CultureInfo.InvariantCulture,
+                    "录制中 · 已捕获 {0} · 可切换到其他窗口操作", recorder.Count);
                 break;
             case AppState.Playing:
             {
@@ -1198,10 +1200,7 @@ internal sealed class MainForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        // LL 钩子在现代 Windows 上 hMod 可传 Zero，兼容性更好。
-        keyboardHook = Native.SetWindowsHookEx(Native.WhKeyboardLl, keyboardHookProc, IntPtr.Zero, 0);
-        mouseHook = Native.SetWindowsHookEx(Native.WhMouseLl, mouseHookProc, IntPtr.Zero, 0);
-        if (keyboardHook == IntPtr.Zero)
+        if (!InstallInputHooks() && Visible)
         {
             MessageBox.Show(this,
                 "无法注册键盘钩子：" + new Win32Exception(Marshal.GetLastWin32Error()).Message,
@@ -1209,7 +1208,7 @@ internal sealed class MainForm : Form
             Close();
             return;
         }
-        if (mouseHook == IntPtr.Zero)
+        if (mouseHook == IntPtr.Zero && Visible)
         {
             MessageBox.Show(this,
                 "鼠标钩子注册失败，仅能录制键盘。\r\n" + new Win32Exception(Marshal.GetLastWin32Error()).Message,
@@ -1218,6 +1217,33 @@ internal sealed class MainForm : Form
         timer.Start();
         RegisterGlobalHotkeys(true);
         RefreshScriptLibrary();
+    }
+
+    private bool InstallInputHooks()
+    {
+        RemoveInputHooks();
+        IntPtr module = Native.HookModule();
+        keyboardHook = Native.SetWindowsHookEx(Native.WhKeyboardLl, keyboardHookProc, module, 0);
+        mouseHook = Native.SetWindowsHookEx(Native.WhMouseLl, mouseHookProc, module, 0);
+        if (keyboardHook == IntPtr.Zero)
+            keyboardHook = Native.SetWindowsHookEx(Native.WhKeyboardLl, keyboardHookProc, IntPtr.Zero, 0);
+        if (mouseHook == IntPtr.Zero)
+            mouseHook = Native.SetWindowsHookEx(Native.WhMouseLl, mouseHookProc, IntPtr.Zero, 0);
+        return keyboardHook != IntPtr.Zero;
+    }
+
+    private void RemoveInputHooks()
+    {
+        if (keyboardHook != IntPtr.Zero)
+        {
+            Native.UnhookWindowsHookEx(keyboardHook);
+            keyboardHook = IntPtr.Zero;
+        }
+        if (mouseHook != IntPtr.Zero)
+        {
+            Native.UnhookWindowsHookEx(mouseHook);
+            mouseHook = IntPtr.Zero;
+        }
     }
 
     private void StartRecording()
@@ -1234,9 +1260,11 @@ internal sealed class MainForm : Form
             player.EmergencyStop();
         SyncScriptMetaFromUi();
         IntPtr window = Native.GetForegroundWindow();
-        if (window == IntPtr.Zero) window = Handle;
+        if (window == IntPtr.Zero || IsOwnWindow(window)) window = IntPtr.Zero;
         recorder.Start(script.CoordMode, script.CoordMode == CoordMode.Window ? window : IntPtr.Zero);
+        recorder.SeedHeldModifiers(clock.ElapsedMilliseconds);
         state = AppState.Recording;
+        lastRecordStatusMs = 0;
         UpdateStatus();
         return true;
     }
@@ -1320,7 +1348,16 @@ internal sealed class MainForm : Form
         long now = clock.ElapsedMilliseconds;
         if (state == AppState.Recording)
         {
-            UpdateStatus();
+            if (script.CoordMode == CoordMode.Window && now - lastRecordStatusMs >= 200)
+            {
+                System.Drawing.Point cursor = Cursor.Position;
+                RetargetWindowUnderCursor(new Native.Point { X = cursor.X, Y = cursor.Y });
+            }
+            if (now - lastRecordStatusMs >= 200)
+            {
+                lastRecordStatusMs = now;
+                UpdateStatus();
+            }
             return;
         }
         if (state != AppState.Playing) return;
@@ -1429,7 +1466,6 @@ internal sealed class MainForm : Form
 
         int vk = (int)data.VirtualKey;
         bool injected = (data.Flags & (Native.LlkhfInjected | Native.LlkhfLowerInjected)) != 0;
-        // 控制热键交给 RegisterHotKey（后台也生效）；钩子只负责录制，并放行热键以免抢走全局注册。
         if (!injected && state == AppState.Recording && !recorder.IsControlHotkey(vk))
         {
             recorder.TryKeyboard(data.Flags, message, vk, (ushort)data.ScanCode, (data.Flags & 1) != 0, clock.ElapsedMilliseconds);
@@ -1444,6 +1480,24 @@ internal sealed class MainForm : Form
         Native.MouseHookData data = (Native.MouseHookData)Marshal.PtrToStructure(lParam, typeof(Native.MouseHookData));
         recorder.TryMouse(data.Flags, wParam.ToInt32(), data.Point.X, data.Point.Y, (int)data.MouseData, clock.ElapsedMilliseconds);
         return Native.CallNextHookEx(mouseHook, code, wParam, lParam);
+    }
+
+    private void RetargetWindowUnderCursor(Native.Point point)
+    {
+        IntPtr window = Native.WindowFromPoint(point);
+        if (window == IntPtr.Zero) return;
+        IntPtr root = Native.GetAncestor(window, Native.GaRoot);
+        if (root != IntPtr.Zero) window = root;
+        if (IsOwnWindow(window)) return;
+        recorder.Retarget(window);
+    }
+
+    private bool IsOwnWindow(IntPtr window)
+    {
+        if (window == IntPtr.Zero) return false;
+        uint processId;
+        Native.GetWindowThreadProcessId(window, out processId);
+        return processId == (uint)Process.GetCurrentProcess().Id;
     }
 
     internal void TriggerHotkeyForTest(int id)
@@ -1464,8 +1518,7 @@ internal sealed class MainForm : Form
         if (state == AppState.Recording) recorder.Stop();
         player.EmergencyStop();
         UnregisterGlobalHotkeys();
-        if (keyboardHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(keyboardHook); keyboardHook = IntPtr.Zero; }
-        if (mouseHook != IntPtr.Zero) { Native.UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; }
+        RemoveInputHooks();
         base.OnFormClosing(e);
     }
 
