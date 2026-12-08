@@ -1,7 +1,7 @@
 ﻿# KeyMacro 一键发布：编译 -> 上传博客软件发布页 ->（可选）打 GitHub Release
 # 用法：
 #   .\release.ps1 -Notes "首发：键鼠录制回放、脚本库、步骤编辑"
-#   .\release.ps1 -Version 1.0.1 -Notes "修复xxx" -GitHubRelease
+#   .\release.ps1 -Version 0.1.1 -Notes "修复xxx" -GitHubRelease
 param(
     [string]$Version = "",
     [string]$Notes = "",
@@ -43,7 +43,7 @@ if (-not $m.Success) { Fail "源码里找不到 Program.Version" }
 $currentVersion = $m.Groups[1].Value
 
 if ($Version -ne "") {
-    if ($Version -notmatch '^\d+(\.\d+){0,3}$') { Fail "版本号格式不正确（示例 1.0.0）" }
+    if ($Version -notmatch '^\d+(\.\d+){0,3}$') { Fail "版本号格式不正确（示例 0.1.0）" }
     if ($Version -ne $currentVersion) {
         $source = $source.Replace($m.Value, 'public const string Version = "' + $Version + '";')
         [System.IO.File]::WriteAllText($src, $source, (New-Object System.Text.UTF8Encoding($false)))

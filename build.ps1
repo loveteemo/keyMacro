@@ -26,7 +26,7 @@ if ($test.ExitCode -ne 0) { throw "Self-test failed: $report" }
 Get-Content -LiteralPath $report
 
 # 从 Program.cs 读出版本号，便于发布命名
-$version = '1.0.0'
+$version = '0.1.0'
 $programCs = Join-Path $PSScriptRoot 'Program.cs'
 $vm = [regex]::Match([System.IO.File]::ReadAllText($programCs), 'public const string Version = "([^"]+)";')
 if ($vm.Success) { $version = $vm.Groups[1].Value }
