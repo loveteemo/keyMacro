@@ -1,0 +1,13 @@
+KeyMacro.exe
+KeyMacro.exe.config
+KeyMacro.pdb
+self-test.txt
+KeyMacro.ini
+dist/
+scripts/*.json
+!scripts/.gitkeep
+*.user
+*.suo
+.vs/
+bin/
+obj/

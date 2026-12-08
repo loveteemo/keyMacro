@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+
+internal sealed class Recorder
+{
+    private readonly List<MacroEvent> events = new List<MacroEvent>();
+    private readonly List<HotkeyCombo> hotkeys = new List<HotkeyCombo>();
+    private long startedAt = -1;
+    private bool recording;
+    private CoordMode coordMode = CoordMode.Window;
+    private IntPtr targetWindow;
+    private int lastMoveX = int.MinValue;
+    private int lastMoveY = int.MinValue;
+    private bool recordMouseMove = true;
+    private long lastMoveRecordMs = -1;
+
+    internal bool IsRecording { get { return recording; } }
+    internal int Count { get { return events.Count; } }
+    internal IList<MacroEvent> Events { get { return events.AsReadOnly(); } }
+    internal bool RecordMouseMove
+    {
+        get { return recordMouseMove; }
+        set { recordMouseMove = value; }
+    }
+
+    internal void SetHotkeys(params HotkeyCombo[] combos)
+    {
+        hotkeys.Clear();
+        if (combos == null) return;
+        foreach (HotkeyCombo combo in combos)
+            if (combo != null && combo.VirtualKey > 0) hotkeys.Add(combo.Clone());
+    }
+
+    internal bool IsControlHotkey(int vk)
+    {
+        for (int i = 0; i < hotkeys.Count; i++)
+            if (hotkeys[i].MatchesPhysical(vk)) return true;
+        return false;
+    }
+
+    internal void Start(CoordMode mode, IntPtr windowForClientCoords)
+    {
+        events.Clear();
+        startedAt = -1;
+        recording = true;
+        coordMode = mode;
+        targetWindow = windowForClientCoords;
+        lastMoveX = int.MinValue;
+        lastMoveY = int.MinValue;
+        lastMoveRecordMs = -1;
+    }
+
+    internal List<MacroEvent> Stop()
+    {
+        recording = false;
+        List<MacroEvent> copy = new List<MacroEvent>(events.Count);
+        foreach (MacroEvent item in events) copy.Add(item.Clone());
+        return copy;
+    }
+
+    internal bool TryKeyboard(uint flags, int message, int vk, ushort scan, bool extended, long nowMs)
+    {
+        if (!recording) return false;
+        if ((flags & (Native.LlkhfInjected | Native.LlkhfLowerInjected)) != 0) return false;
+        if (IsControlHotkey(vk)) return false;
+        bool down = message == Native.WmKeyDown || message == Native.WmSysKeyDown;
+        bool up = message == Native.WmKeyUp || message == Native.WmSysKeyUp;
+        if (!down && !up) return false;
+        Append(new MacroEvent
+        {
+            T = Timestamp(nowMs),
+            Type = down ? MacroEventType.KeyDown : MacroEventType.KeyUp,
+            Vk = vk,
+            Scan = scan,
+            Ext = extended
+        });
+        return true;
+    }
+
+    internal bool TryMouse(uint flags, int message, int screenX, int screenY, int mouseData, long nowMs)
+    {
+        if (!recording) return false;
+        // 部分触控板/驱动会给真实鼠标打上 INJECTED 标记，录制时不能丢弃，否则会“完全没鼠标”。
+
+        int x = screenX;
+        int y = screenY;
+        if (coordMode == CoordMode.Window && targetWindow != IntPtr.Zero)
+            Native.ScreenToClientPoint(targetWindow, screenX, screenY, out x, out y);
+
+        if (message == Native.WmMouseMove)
+        {
+            if (!recordMouseMove) return true;
+            if (x == lastMoveX && y == lastMoveY) return true;
+            // 节流：移动事件最多约每 15ms 一条，避免脚本被轨迹撑爆。
+            if (lastMoveRecordMs >= 0 && nowMs - lastMoveRecordMs < 15) return true;
+            lastMoveRecordMs = nowMs;
+            lastMoveX = x;
+            lastMoveY = y;
+            Append(new MacroEvent { T = Timestamp(nowMs), Type = MacroEventType.Move, X = x, Y = y });
+            return true;
+        }
+
+        string button = null;
+        bool down = false;
+        switch (message)
+        {
+            case Native.WmLButtonDown: button = "left"; down = true; break;
+            case Native.WmLButtonUp: button = "left"; break;
+            case Native.WmRButtonDown: button = "right"; down = true; break;
+            case Native.WmRButtonUp: button = "right"; break;
+            case Native.WmMButtonDown: button = "middle"; down = true; break;
+            case Native.WmMButtonUp: button = "middle"; break;
+            case Native.WmMouseWheel:
+            case Native.WmMouseHWheel:
+                short delta = unchecked((short)((mouseData >> 16) & 0xffff));
+                Append(new MacroEvent
+                {
+                    T = Timestamp(nowMs),
+                    Type = MacroEventType.Wheel,
+                    X = x,
+                    Y = y,
+                    Delta = delta,
+                    Horizontal = message == Native.WmMouseHWheel
+                });
+                return true;
+            default:
+                return false;
+        }
+
+        Append(new MacroEvent
+        {
+            T = Timestamp(nowMs),
+            Type = down ? MacroEventType.MouseDown : MacroEventType.MouseUp,
+            Button = button,
+            X = x,
+            Y = y
+        });
+        return true;
+    }
+
+    internal bool ProcessKeyboardForTest(int message, int vk, ushort scan, bool extended, bool injected, long nowMs)
+    {
+        uint flags = injected ? Native.LlkhfInjected : 0u;
+        return TryKeyboard(flags, message, vk, scan, extended, nowMs);
+    }
+
+    internal bool ProcessMouseForTest(int message, int screenX, int screenY, int mouseData, bool injected, long nowMs)
+    {
+        uint flags = injected ? Native.LlmhfInjected : 0u;
+        return TryMouse(flags, message, screenX, screenY, mouseData, nowMs);
+    }
+
+    private long Timestamp(long nowMs)
+    {
+        if (startedAt < 0) startedAt = nowMs;
+        return nowMs - startedAt;
+    }
+
+    private void Append(MacroEvent item)
+    {
+        events.Add(item);
+    }
+}

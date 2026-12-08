@@ -1,0 +1,533 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+internal enum CoordMode
+{
+    Window,
+    Screen
+}
+
+internal enum MacroEventType
+{
+    KeyDown,
+    KeyUp,
+    Move,
+    MouseDown,
+    MouseUp,
+    Wheel
+}
+
+internal sealed class MacroEvent
+{
+    internal long T;
+    internal MacroEventType Type;
+    internal int Vk;
+    internal ushort Scan;
+    internal bool Ext;
+    internal int X;
+    internal int Y;
+    internal string Button;
+    internal int Delta;
+    internal bool Horizontal;
+
+    internal MacroEvent Clone()
+    {
+        return new MacroEvent
+        {
+            T = T,
+            Type = Type,
+            Vk = Vk,
+            Scan = Scan,
+            Ext = Ext,
+            X = X,
+            Y = Y,
+            Button = Button,
+            Delta = Delta,
+            Horizontal = Horizontal
+        };
+    }
+
+    internal string Summary()
+    {
+        return DisplayText();
+    }
+
+    internal string DisplayText()
+    {
+        switch (Type)
+        {
+            case MacroEventType.KeyDown:
+                return "键盘按下 " + KeyName(Vk) + (Ext ? " (扩展)" : "");
+            case MacroEventType.KeyUp:
+                return "键盘弹起 " + KeyName(Vk) + (Ext ? " (扩展)" : "");
+            case MacroEventType.Move:
+                return string.Format(CultureInfo.InvariantCulture, "鼠标移动 ({0}, {1})", X, Y);
+            case MacroEventType.MouseDown:
+                return string.Format(CultureInfo.InvariantCulture, "鼠标{0}按下 ({1}, {2})", ButtonLabel(Button), X, Y);
+            case MacroEventType.MouseUp:
+                return string.Format(CultureInfo.InvariantCulture, "鼠标{0}弹起 ({1}, {2})", ButtonLabel(Button), X, Y);
+            case MacroEventType.Wheel:
+                return string.Format(CultureInfo.InvariantCulture, "鼠标滚轮 {0}{1} ({2}, {3})",
+                    Delta, Horizontal ? " 横向" : "", X, Y);
+            default:
+                return Type.ToString();
+        }
+    }
+
+    private static string ButtonLabel(string button)
+    {
+        if (string.Equals(button, "right", StringComparison.OrdinalIgnoreCase)) return "右键";
+        if (string.Equals(button, "middle", StringComparison.OrdinalIgnoreCase)) return "中键";
+        return "左键";
+    }
+
+    private static string KeyName(int vk)
+    {
+        if (vk >= 0x30 && vk <= 0x39) return ((char)vk).ToString();
+        if (vk >= 0x41 && vk <= 0x5A) return ((char)vk).ToString();
+        if (vk >= 0x70 && vk <= 0x7B) return "F" + (vk - 0x6F);
+        switch (vk)
+        {
+            case 0x08: return "Backspace";
+            case 0x09: return "Tab";
+            case 0x0D: return "Enter";
+            case 0x10: return "Shift";
+            case 0x11: return "Ctrl";
+            case 0x12: return "Alt";
+            case 0x1B: return "Esc";
+            case 0x20: return "空格";
+            case 0x25: return "←";
+            case 0x26: return "↑";
+            case 0x27: return "→";
+            case 0x28: return "↓";
+            case 0x2E: return "Delete";
+            default: return "VK_" + vk.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+}
+
+internal sealed class MacroScript
+{
+    internal int Version = 1;
+    internal string Name = "untitled";
+    internal CoordMode CoordMode = CoordMode.Screen;
+    internal readonly List<MacroEvent> Events = new List<MacroEvent>();
+
+    internal MacroScript Clone()
+    {
+        MacroScript copy = new MacroScript
+        {
+            Version = Version,
+            Name = Name,
+            CoordMode = CoordMode
+        };
+        foreach (MacroEvent item in Events) copy.Events.Add(item.Clone());
+        return copy;
+    }
+
+    internal void ClearEvents() { Events.Clear(); }
+
+    internal long GetDelay(int index)
+    {
+        if (index < 0 || index >= Events.Count) return 0;
+        if (index == 0) return Math.Max(0, Events[0].T);
+        return Math.Max(0, Events[index].T - Events[index - 1].T);
+    }
+
+    internal void SetDelay(int index, long delayMs)
+    {
+        if (index < 0 || index >= Events.Count) return;
+        if (delayMs < 0) delayMs = 0;
+        long old = GetDelay(index);
+        long delta = delayMs - old;
+        if (delta == 0) return;
+        for (int i = index; i < Events.Count; i++)
+            Events[i].T += delta;
+        if (Events[0].T < 0)
+        {
+            long shift = -Events[0].T;
+            for (int i = 0; i < Events.Count; i++) Events[i].T += shift;
+        }
+    }
+
+    // Move so the item ends at finalIndex in the resulting list (0 .. Count-1).
+    internal void MoveEvent(int from, int finalIndex)
+    {
+        if (from < 0 || from >= Events.Count) return;
+        if (finalIndex < 0) finalIndex = 0;
+        if (finalIndex >= Events.Count) finalIndex = Events.Count - 1;
+        if (from == finalIndex) return;
+
+        long[] delays = new long[Events.Count];
+        for (int i = 0; i < Events.Count; i++) delays[i] = GetDelay(i);
+
+        MacroEvent item = Events[from];
+        long delay = delays[from];
+        List<long> delayList = new List<long>(delays);
+        Events.RemoveAt(from);
+        delayList.RemoveAt(from);
+        if (finalIndex > Events.Count) finalIndex = Events.Count;
+        Events.Insert(finalIndex, item);
+        delayList.Insert(finalIndex, delay);
+
+        long t = 0;
+        for (int i = 0; i < Events.Count; i++)
+        {
+            t += delayList[i];
+            Events[i].T = t;
+        }
+    }
+
+    internal void RemoveEvent(int index)
+    {
+        if (index < 0 || index >= Events.Count) return;
+        long[] delays = new long[Events.Count];
+        for (int i = 0; i < Events.Count; i++) delays[i] = GetDelay(i);
+        Events.RemoveAt(index);
+        if (Events.Count == 0) return;
+        List<long> delayList = new List<long>(delays);
+        delayList.RemoveAt(index);
+        long t = 0;
+        for (int i = 0; i < Events.Count; i++)
+        {
+            t += delayList[i];
+            Events[i].T = t;
+        }
+    }
+
+    internal string ToJson()
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\r\n");
+        sb.AppendFormat(CultureInfo.InvariantCulture, "  \"version\": {0},\r\n", Version);
+        sb.AppendFormat(CultureInfo.InvariantCulture, "  \"name\": {0},\r\n", JsonString(Name));
+        sb.AppendFormat(CultureInfo.InvariantCulture, "  \"coordMode\": {0},\r\n", JsonString(CoordMode == CoordMode.Screen ? "screen" : "window"));
+        sb.Append("  \"events\": [\r\n");
+        for (int i = 0; i < Events.Count; i++)
+        {
+            MacroEvent e = Events[i];
+            sb.Append("    {");
+            sb.AppendFormat(CultureInfo.InvariantCulture, "\"t\": {0}, \"type\": {1}", e.T, JsonString(TypeToString(e.Type)));
+            switch (e.Type)
+            {
+                case MacroEventType.KeyDown:
+                case MacroEventType.KeyUp:
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"vk\": {0}, \"scan\": {1}, \"ext\": {2}",
+                        e.Vk, e.Scan, e.Ext ? "true" : "false");
+                    break;
+                case MacroEventType.Move:
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"x\": {0}, \"y\": {1}", e.X, e.Y);
+                    break;
+                case MacroEventType.MouseDown:
+                case MacroEventType.MouseUp:
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"button\": {0}, \"x\": {1}, \"y\": {2}",
+                        JsonString(e.Button ?? "left"), e.X, e.Y);
+                    break;
+                case MacroEventType.Wheel:
+                    sb.AppendFormat(CultureInfo.InvariantCulture, ", \"delta\": {0}, \"horizontal\": {1}, \"x\": {2}, \"y\": {3}",
+                        e.Delta, e.Horizontal ? "true" : "false", e.X, e.Y);
+                    break;
+            }
+            sb.Append("}");
+            if (i + 1 < Events.Count) sb.Append(",");
+            sb.Append("\r\n");
+        }
+        sb.Append("  ]\r\n");
+        sb.Append("}\r\n");
+        return sb.ToString();
+    }
+
+    internal static MacroScript FromJson(string json)
+    {
+        if (json == null) throw new ArgumentNullException("json");
+        JsonReader reader = new JsonReader(json);
+        reader.Expect('{');
+        MacroScript script = new MacroScript();
+        bool first = true;
+        while (true)
+        {
+            reader.SkipWs();
+            if (reader.Peek() == '}') { reader.Read(); break; }
+            if (!first) reader.Expect(',');
+            first = false;
+            string key = reader.ReadString();
+            reader.Expect(':');
+            switch (key)
+            {
+                case "version":
+                    script.Version = reader.ReadInt();
+                    break;
+                case "name":
+                    script.Name = reader.ReadString();
+                    break;
+                case "coordMode":
+                    script.CoordMode = string.Equals(reader.ReadString(), "screen", StringComparison.OrdinalIgnoreCase)
+                        ? CoordMode.Screen : CoordMode.Window;
+                    break;
+                case "events":
+                    reader.Expect('[');
+                    bool firstEvent = true;
+                    while (true)
+                    {
+                        reader.SkipWs();
+                        if (reader.Peek() == ']') { reader.Read(); break; }
+                        if (!firstEvent) reader.Expect(',');
+                        firstEvent = false;
+                        script.Events.Add(ReadEvent(reader));
+                    }
+                    break;
+                default:
+                    reader.SkipValue();
+                    break;
+            }
+        }
+        return script;
+    }
+
+    internal static MacroScript LoadFile(string path)
+    {
+        return FromJson(File.ReadAllText(path, Encoding.UTF8));
+    }
+
+    internal void SaveFile(string path)
+    {
+        File.WriteAllText(path, ToJson(), new UTF8Encoding(false));
+    }
+
+    private static MacroEvent ReadEvent(JsonReader reader)
+    {
+        reader.Expect('{');
+        MacroEvent e = new MacroEvent { Button = "left" };
+        bool first = true;
+        while (true)
+        {
+            reader.SkipWs();
+            if (reader.Peek() == '}') { reader.Read(); break; }
+            if (!first) reader.Expect(',');
+            first = false;
+            string key = reader.ReadString();
+            reader.Expect(':');
+            switch (key)
+            {
+                case "t": e.T = reader.ReadLong(); break;
+                case "type": e.Type = StringToType(reader.ReadString()); break;
+                case "vk": e.Vk = reader.ReadInt(); break;
+                case "scan": e.Scan = (ushort)reader.ReadInt(); break;
+                case "ext": e.Ext = reader.ReadBool(); break;
+                case "x": e.X = reader.ReadInt(); break;
+                case "y": e.Y = reader.ReadInt(); break;
+                case "button": e.Button = reader.ReadString(); break;
+                case "delta": e.Delta = reader.ReadInt(); break;
+                case "horizontal": e.Horizontal = reader.ReadBool(); break;
+                default: reader.SkipValue(); break;
+            }
+        }
+        return e;
+    }
+
+    private static string TypeToString(MacroEventType type)
+    {
+        switch (type)
+        {
+            case MacroEventType.KeyDown: return "keyDown";
+            case MacroEventType.KeyUp: return "keyUp";
+            case MacroEventType.Move: return "move";
+            case MacroEventType.MouseDown: return "mouseDown";
+            case MacroEventType.MouseUp: return "mouseUp";
+            case MacroEventType.Wheel: return "wheel";
+            default: return "unknown";
+        }
+    }
+
+    private static MacroEventType StringToType(string value)
+    {
+        if (string.Equals(value, "keyDown", StringComparison.OrdinalIgnoreCase)) return MacroEventType.KeyDown;
+        if (string.Equals(value, "keyUp", StringComparison.OrdinalIgnoreCase)) return MacroEventType.KeyUp;
+        if (string.Equals(value, "move", StringComparison.OrdinalIgnoreCase)) return MacroEventType.Move;
+        if (string.Equals(value, "mouseDown", StringComparison.OrdinalIgnoreCase)) return MacroEventType.MouseDown;
+        if (string.Equals(value, "mouseUp", StringComparison.OrdinalIgnoreCase)) return MacroEventType.MouseUp;
+        if (string.Equals(value, "wheel", StringComparison.OrdinalIgnoreCase)) return MacroEventType.Wheel;
+        throw new FormatException("Unknown event type: " + value);
+    }
+
+    private static string JsonString(string value)
+    {
+        if (value == null) value = "";
+        StringBuilder sb = new StringBuilder("\"");
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.AppendFormat(CultureInfo.InvariantCulture, "\\u{0:x4}", (int)c);
+                    else sb.Append(c);
+                    break;
+            }
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+}
+
+internal sealed class JsonReader
+{
+    private readonly string text;
+    private int index;
+
+    internal JsonReader(string text)
+    {
+        this.text = text ?? "";
+    }
+
+    internal void SkipWs()
+    {
+        while (index < text.Length)
+        {
+            char c = text[index];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') index++;
+            else break;
+        }
+    }
+
+    internal char Peek()
+    {
+        SkipWs();
+        if (index >= text.Length) throw new FormatException("Unexpected end of JSON");
+        return text[index];
+    }
+
+    internal char Read()
+    {
+        char c = Peek();
+        index++;
+        return c;
+    }
+
+    internal void Expect(char expected)
+    {
+        char c = Read();
+        if (c != expected)
+            throw new FormatException("Expected '" + expected + "' but found '" + c + "'");
+    }
+
+    internal string ReadString()
+    {
+        Expect('"');
+        StringBuilder sb = new StringBuilder();
+        while (index < text.Length)
+        {
+            char c = text[index++];
+            if (c == '"') return sb.ToString();
+            if (c == '\\')
+            {
+                if (index >= text.Length) throw new FormatException("Bad escape");
+                char e = text[index++];
+                switch (e)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (index + 4 > text.Length) throw new FormatException("Bad unicode escape");
+                        int code = int.Parse(text.Substring(index, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                        sb.Append((char)code);
+                        index += 4;
+                        break;
+                    default:
+                        throw new FormatException("Unknown escape \\" + e);
+                }
+            }
+            else sb.Append(c);
+        }
+        throw new FormatException("Unterminated string");
+    }
+
+    internal int ReadInt()
+    {
+        return (int)ReadLong();
+    }
+
+    internal long ReadLong()
+    {
+        SkipWs();
+        int start = index;
+        if (index < text.Length && text[index] == '-') index++;
+        while (index < text.Length && char.IsDigit(text[index])) index++;
+        if (start == index || (text[start] == '-' && start + 1 == index))
+            throw new FormatException("Expected number");
+        return long.Parse(text.Substring(start, index - start), CultureInfo.InvariantCulture);
+    }
+
+    internal bool ReadBool()
+    {
+        SkipWs();
+        if (Match("true")) return true;
+        if (Match("false")) return false;
+        throw new FormatException("Expected boolean");
+    }
+
+    internal void SkipValue()
+    {
+        SkipWs();
+        char c = Peek();
+        if (c == '"') { ReadString(); return; }
+        if (c == '{')
+        {
+            Expect('{');
+            bool first = true;
+            while (true)
+            {
+                SkipWs();
+                if (Peek() == '}') { Read(); return; }
+                if (!first) Expect(',');
+                first = false;
+                ReadString();
+                Expect(':');
+                SkipValue();
+            }
+        }
+        if (c == '[')
+        {
+            Expect('[');
+            bool first = true;
+            while (true)
+            {
+                SkipWs();
+                if (Peek() == ']') { Read(); return; }
+                if (!first) Expect(',');
+                first = false;
+                SkipValue();
+            }
+        }
+        if (Match("true") || Match("false") || Match("null")) return;
+        ReadLong();
+        SkipWs();
+        if (index < text.Length && text[index] == '.')
+        {
+            index++;
+            while (index < text.Length && char.IsDigit(text[index])) index++;
+        }
+    }
+
+    private bool Match(string literal)
+    {
+        SkipWs();
+        if (index + literal.Length > text.Length) return false;
+        if (string.Compare(text, index, literal, 0, literal.Length, StringComparison.Ordinal) != 0) return false;
+        index += literal.Length;
+        return true;
+    }
+}
