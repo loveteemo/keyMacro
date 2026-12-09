@@ -1,11 +1,13 @@
 KeyMacro.exe
 KeyMacro.exe.config
 KeyMacro.pdb
+KeyMacro.selftest.exe
 self-test.txt
 KeyMacro.ini
 dist/
 scripts/*.json
 !scripts/.gitkeep
+app.png
 *.user
 *.suo
 .vs/

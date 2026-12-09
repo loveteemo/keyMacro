@@ -35,7 +35,9 @@ internal sealed class MainForm : Form
     private readonly TextBox searchBox = new TextBox();
     private readonly Label filterCountLabel = new Label();
     private readonly NumericUpDown delayBox = new NumericUpDown();
+    private readonly TextBox delayEdit = new TextBox();
     private readonly Label delayHint = new Label();
+    private int delayEditIndex = -1;
     private readonly Button recordButton = new Button();
     private readonly Button stopButton = new Button();
     private readonly Button playButton = new Button();
@@ -88,6 +90,7 @@ internal sealed class MainForm : Form
         MaximizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
         UiTheme.ApplyForm(this);
+        ApplyAppIcon();
         keyboardHookProc = KeyboardHook;
         mouseHookProc = MouseHook;
         AppSettings.LoadHotkeys(out hotkeyRecord, out hotkeyStop, out hotkeyPlay, out hotkeyPanic);
@@ -98,6 +101,29 @@ internal sealed class MainForm : Form
         UpdateToolbarHotkeyLabels();
         SetEditorExpanded(false);
         AutoLoadStartupScript();
+    }
+
+    private void ApplyAppIcon()
+    {
+        try
+        {
+            using (Stream stream = typeof(MainForm).Assembly.GetManifestResourceStream("KeyMacro.app.ico"))
+            {
+                if (stream != null)
+                {
+                    Icon = new Icon(stream);
+                    return;
+                }
+            }
+        }
+        catch (ArgumentException) { }
+        catch (FileNotFoundException) { }
+        string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.ico");
+        if (File.Exists(path))
+        {
+            try { Icon = new Icon(path); }
+            catch (ArgumentException) { }
+        }
     }
 
     private void BuildUi()
@@ -340,6 +366,7 @@ internal sealed class MainForm : Form
         stepList.DragLeave += delegate { ClearDragVisuals(false); };
         stepList.DragDrop += StepList_DragDrop;
         stepList.KeyDown += StepList_KeyDown;
+        stepList.MouseDoubleClick += StepList_MouseDoubleClick;
         stepList.DrawColumnHeader += delegate(object sender, DrawListViewColumnHeaderEventArgs e) { e.DrawDefault = true; };
         stepList.DrawItem += StepList_DrawItem;
         stepList.DrawSubItem += StepList_DrawSubItem;
@@ -362,7 +389,7 @@ internal sealed class MainForm : Form
         delayBox.Enabled = false;
         UiTheme.StyleInput(delayBox);
         delayBox.ValueChanged += delegate { ApplySelectedDelay(); };
-        delayHint.Text = "拖拽可换序";
+        delayHint.Text = "双击步骤改间隔";
         delayHint.SetBounds(10, 78, 126, 20);
         UiTheme.StyleLabel(delayHint, true);
         Button upButton = new Button { Text = "上移", Location = new Point(10, 108), Size = new Size(58, 28) };
@@ -387,10 +414,20 @@ internal sealed class MainForm : Form
             typeLabel, typeFilterBox, searchLabel, searchBox, filterCountLabel, stepList, propGroup
         });
         editorPanel.Controls.Add(stepsGroup);
+        delayEdit.Visible = false;
+        delayEdit.TextAlign = HorizontalAlignment.Right;
+        UiTheme.StyleInput(delayEdit);
+        delayEdit.KeyDown += DelayEdit_KeyDown;
+        delayEdit.Leave += delegate { CommitDelayEdit(); };
+        editorPanel.Controls.Add(delayEdit);
 
         Controls.Add(status);
         Controls.Add(tabs);
-        Resize += delegate { if (editorExpanded) LayoutEditorPanel(); };
+        Resize += delegate
+        {
+            if (delayEditIndex >= 0) CommitDelayEdit();
+            if (editorExpanded) LayoutEditorPanel();
+        };
 
         timer.Interval = 5;
         timer.Tick += delegate { OnTimerTick(); };
@@ -415,6 +452,7 @@ internal sealed class MainForm : Form
 
     private void SetEditorExpanded(bool expanded)
     {
+        if (!expanded && delayEditIndex >= 0) CommitDelayEdit();
         editorExpanded = expanded;
         editorPanel.Visible = expanded;
         editButton.Text = expanded ? "收起步骤" : "编辑步骤";
@@ -621,7 +659,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private bool EventMatchesFilter(MacroEvent e)
+    private bool EventMatchesFilter(MacroEvent e, int index)
     {
         if (e == null) return false;
         int typeIndex = typeFilterBox.SelectedIndex;
@@ -632,7 +670,7 @@ internal sealed class MainForm : Form
 
         string keyword = (searchBox.Text ?? "").Trim();
         if (keyword.Length == 0) return true;
-        string text = e.DisplayText();
+        string text = MacroEvent.StepLabel(index, e);
         return text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0
             || e.Type.ToString().IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0
             || (e.Button != null && e.Button.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
@@ -663,6 +701,75 @@ internal sealed class MainForm : Form
         UpdateStatus();
     }
 
+    private void StepList_MouseDoubleClick(object sender, MouseEventArgs e)
+    {
+        if (state != AppState.Idle) return;
+        ListViewHitTestInfo hit = stepList.HitTest(e.X, e.Y);
+        if (hit.Item == null) return;
+        int index = GetEventIndex(hit.Item);
+        if (index < 0) return;
+        if (delayEditIndex >= 0) CommitDelayEdit();
+        ListViewItem item = null;
+        for (int i = 0; i < stepList.Items.Count; i++)
+        {
+            if (GetEventIndex(stepList.Items[i]) == index)
+            {
+                item = stepList.Items[i];
+                break;
+            }
+        }
+        if (item == null || item.SubItems.Count < 2) return;
+        item.EnsureVisible();
+        Rectangle cell = item.SubItems[1].Bounds;
+        Point local = editorPanel.PointToClient(stepList.PointToScreen(cell.Location));
+        delayEditIndex = index;
+        delayEdit.Text = script.GetDelay(index).ToString(CultureInfo.InvariantCulture);
+        delayEdit.SetBounds(local.X, local.Y, Math.Max(cell.Width, 64), Math.Max(cell.Height, 22));
+        delayEdit.Visible = true;
+        delayEdit.BringToFront();
+        delayEdit.Focus();
+        delayEdit.SelectAll();
+    }
+
+    private void DelayEdit_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Enter)
+        {
+            e.SuppressKeyPress = true;
+            CommitDelayEdit();
+        }
+        else if (e.KeyCode == Keys.Escape)
+        {
+            e.SuppressKeyPress = true;
+            delayEditIndex = -1;
+            delayEdit.Visible = false;
+        }
+    }
+
+    private void CommitDelayEdit()
+    {
+        if (delayEditIndex < 0) return;
+        int index = delayEditIndex;
+        string text = (delayEdit.Text ?? "").Trim();
+        delayEditIndex = -1;
+        delayEdit.Visible = false;
+        long value;
+        if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)) return;
+        if (value < 0) value = 0;
+        if (value > 3600000) value = 3600000;
+        if (index >= script.Events.Count || script.GetDelay(index) == value) return;
+        script.SetDelay(index, value);
+        for (int i = 0; i < stepList.Items.Count; i++)
+        {
+            if (GetEventIndex(stepList.Items[i]) == index)
+            {
+                stepList.Items[i].SubItems[1].Text = value.ToString(CultureInfo.InvariantCulture);
+                break;
+            }
+        }
+        SelectEventIndex(index);
+    }
+
     private void LoadSelectedDelay()
     {
         refreshingUi = true;
@@ -673,12 +780,14 @@ internal sealed class MainForm : Form
             {
                 delayBox.Enabled = false;
                 delayBox.Value = 0;
+                delayHint.Text = "双击步骤改间隔";
                 return;
             }
             delayBox.Enabled = state == AppState.Idle;
             long delay = script.GetDelay(index);
             if (delay > (long)delayBox.Maximum) delay = (long)delayBox.Maximum;
             delayBox.Value = delay;
+            delayHint.Text = "第 " + (index + 1).ToString(CultureInfo.InvariantCulture) + " 行";
         }
         finally
         {
@@ -853,10 +962,13 @@ internal sealed class MainForm : Form
             {
                 int step = player.LastPlayedIndex >= 0 ? player.LastPlayedIndex + 1 : 0;
                 int total = Math.Max(player.TotalEvents, script.Events.Count);
-                int next = Math.Min(player.CurrentIndex + 1, total);
+                int round = player.CurrentLoop + 1;
+                string roundText = player.TotalLoops <= 0
+                    ? string.Format(CultureInfo.InvariantCulture, "第 {0} 轮（无限）", round)
+                    : string.Format(CultureInfo.InvariantCulture, "第 {0}/{1} 轮", round, player.TotalLoops);
                 status.Text = string.Format(CultureInfo.InvariantCulture,
-                    "播放中 · 第 {0}/{1} 步（下步 {2}）· 循环 {3}{4}{5}",
-                    step, total, next, player.CurrentLoop + 1, extra, file);
+                    "播放中 · 第 {0}/{1} 步 · {2}{3}{4}",
+                    step, total, roundText, extra, file);
                 break;
             }
             default:
@@ -882,10 +994,10 @@ internal sealed class MainForm : Form
         for (int i = 0; i < script.Events.Count; i++)
         {
             MacroEvent e = script.Events[i];
-            if (!EventMatchesFilter(e)) continue;
+            if (!EventMatchesFilter(e, i)) continue;
             ListViewItem item = new ListViewItem((i + 1).ToString(CultureInfo.InvariantCulture));
             item.SubItems.Add(script.GetDelay(i).ToString(CultureInfo.InvariantCulture));
-            item.SubItems.Add(e.DisplayText());
+            item.SubItems.Add(MacroEvent.StepLabel(i, e));
             item.Tag = i;
             if (i == playingIndex) item.BackColor = playStepColor;
             stepList.Items.Add(item);

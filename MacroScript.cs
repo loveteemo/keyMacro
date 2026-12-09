@@ -32,6 +32,8 @@ internal sealed class MacroEvent
     internal string Button;
     internal int Delta;
     internal bool Horizontal;
+    internal bool DelaySet;
+    internal long DelayMs;
 
     internal MacroEvent Clone()
     {
@@ -46,7 +48,9 @@ internal sealed class MacroEvent
             Y = Y,
             Button = Button,
             Delta = Delta,
-            Horizontal = Horizontal
+            Horizontal = Horizontal,
+            DelaySet = DelaySet,
+            DelayMs = DelayMs
         };
     }
 
@@ -75,6 +79,11 @@ internal sealed class MacroEvent
             default:
                 return Type.ToString();
         }
+    }
+
+    internal static string StepLabel(int index, MacroEvent e)
+    {
+        return "第" + (index + 1).ToString(CultureInfo.InvariantCulture) + "行 " + e.DisplayText();
     }
 
     private static string ButtonLabel(string button)
@@ -210,7 +219,8 @@ internal sealed class MacroScript
         {
             MacroEvent e = Events[i];
             sb.Append("    {");
-            sb.AppendFormat(CultureInfo.InvariantCulture, "\"t\": {0}, \"type\": {1}", e.T, JsonString(TypeToString(e.Type)));
+            sb.AppendFormat(CultureInfo.InvariantCulture, "\"delay\": {0}, \"text\": {1}, \"type\": {2}",
+                GetDelay(i), JsonString(MacroEvent.StepLabel(i, e)), JsonString(TypeToString(e.Type)));
             switch (e.Type)
             {
                 case MacroEventType.KeyDown:
@@ -278,6 +288,7 @@ internal sealed class MacroScript
                         firstEvent = false;
                         script.Events.Add(ReadEvent(reader));
                     }
+                    ApplyStoredDelays(script);
                     break;
                 default:
                     reader.SkipValue();
@@ -313,6 +324,11 @@ internal sealed class MacroScript
             switch (key)
             {
                 case "t": e.T = reader.ReadLong(); break;
+                case "delay":
+                    e.DelayMs = reader.ReadLong();
+                    if (e.DelayMs < 0) e.DelayMs = 0;
+                    e.DelaySet = true;
+                    break;
                 case "type": e.Type = StringToType(reader.ReadString()); break;
                 case "vk": e.Vk = reader.ReadInt(); break;
                 case "scan": e.Scan = (ushort)reader.ReadInt(); break;
@@ -326,6 +342,30 @@ internal sealed class MacroScript
             }
         }
         return e;
+    }
+
+    // delay 是距上一步的毫秒。改一条只动这一步，后面的绝对时间在这里重算。
+    // 旧文件只有 t（从起点算的绝对毫秒）时不进这里。
+    private static void ApplyStoredDelays(MacroScript script)
+    {
+        bool any = false;
+        for (int i = 0; i < script.Events.Count; i++)
+        {
+            if (script.Events[i].DelaySet) { any = true; break; }
+        }
+        if (!any) return;
+
+        long acc = 0;
+        long prevRaw = 0;
+        for (int i = 0; i < script.Events.Count; i++)
+        {
+            MacroEvent e = script.Events[i];
+            long raw = e.T;
+            long gap = e.DelaySet ? e.DelayMs : Math.Max(0, raw - (i == 0 ? 0 : prevRaw));
+            acc += gap;
+            e.T = acc;
+            prevRaw = raw;
+        }
     }
 
     private static string TypeToString(MacroEventType type)

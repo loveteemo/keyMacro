@@ -45,6 +45,7 @@ internal sealed class Player
     internal bool Failed { get { return failed; } }
     internal int CurrentIndex { get { return index; } }
     internal int CurrentLoop { get { return loopIndex; } }
+    internal int TotalLoops { get { return loopCount; } }
     internal int LastPlayedIndex { get { return lastPlayedIndex; } }
     internal int TotalEvents { get { return events.Count; } }
 

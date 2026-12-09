@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 internal static class Program
 {
-    public const string Version = "0.1.1";
+    public const string Version = "0.1.4";
 
     [STAThread]
     private static int Main(string[] args)
@@ -64,6 +64,15 @@ internal static class Program
             Check(loaded.Events[0].Type == MacroEventType.KeyDown && loaded.Events[0].Vk == 90, "json keyDown");
             Check(loaded.Events[3].Button == "left" && loaded.Events[3].X == 400, "json mouseDown");
             Check(loaded.Events[5].Delta == 120, "json wheel");
+            Check(json.Contains("\"delay\": 80") && json.IndexOf("\"t\":", StringComparison.Ordinal) < 0, "json stores interval ms");
+            Check(json.Contains("第1行 键盘按下 Z") && json.Contains("鼠标左键按下"), "json event text");
+            Check(loaded.Events[0].T == 0 && loaded.Events[1].T == 80 && loaded.Events[2].T == 120, "delay rebuilds timeline");
+            MacroScript stretched = MacroScript.FromJson(json.Replace("\"delay\": 80", "\"delay\": 500"));
+            Check(stretched.Events[1].T == 500 && stretched.Events[2].T == 540, "one delay edit shifts later steps");
+            MacroScript oldT = MacroScript.FromJson(
+                "{\"version\":1,\"name\":\"old\",\"coordMode\":\"screen\",\"events\":[" +
+                "{\"t\":0,\"type\":\"keyDown\",\"vk\":65},{\"t\":500,\"type\":\"keyUp\",\"vk\":65}]}");
+            Check(oldT.Events[1].T == 500 && oldT.GetDelay(1) == 500, "legacy absolute t still loads");
 
             Check(script.GetDelay(0) == 0 && script.GetDelay(1) == 80, "delay from absolute t");
             script.SetDelay(1, 200);
