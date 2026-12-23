@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 internal static class Program
 {
-    public const string Version = "0.1.4";
+    public const string Version = "0.1.13";
 
     [STAThread]
     private static int Main(string[] args)
@@ -38,6 +38,14 @@ internal static class Program
         try
         {
             Check(Marshal.SizeOf(typeof(Native.Input)) == (IntPtr.Size == 8 ? 40 : 28), "Win32 INPUT ABI");
+            Check(AppUpdate.CompareVersion("0.1.8", "0.1.7") > 0 && AppUpdate.CompareVersion("0.1.7", "0.1.10") < 0, "version compare");
+            UpdateInfo updateParsed;
+            string parseError;
+            Check(AppUpdate.TryParseLatest(
+                "{\"code\":0,\"msg\":\"success\",\"data\":{\"version\":\"0.1.9\",\"release_notes\":\"修复\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"file_url\":\"https://blog.loveteemo.com/web/software/updateDownload?id=1\"}}",
+                out updateParsed, out parseError) && updateParsed.Version == "0.1.9" && updateParsed.Notes == "修复", "update json parse");
+            Check(AppUpdate.AllowedDownloadUrl("https://blog.loveteemo.com/web/software/updateDownload?id=1"), "update url allowed");
+            Check(!AppUpdate.AllowedDownloadUrl("https://example.com/web/software/updateDownload?id=1"), "update url rejected");
 
             MacroScript script = new MacroScript
             {
@@ -73,6 +81,20 @@ internal static class Program
                 "{\"version\":1,\"name\":\"old\",\"coordMode\":\"screen\",\"events\":[" +
                 "{\"t\":0,\"type\":\"keyDown\",\"vk\":65},{\"t\":500,\"type\":\"keyUp\",\"vk\":65}]}");
             Check(oldT.Events[1].T == 500 && oldT.GetDelay(1) == 500, "legacy absolute t still loads");
+
+            MacroScript clickScript = new MacroScript();
+            clickScript.Events.Add(new MacroEvent { T = 0, Type = MacroEventType.KeyDown, Vk = 65 });
+            clickScript.Events.Add(new MacroEvent { T = 10, Type = MacroEventType.MouseDown, Button = "left", X = 10, Y = 20 });
+            clickScript.Events.Add(new MacroEvent { T = 20, Type = MacroEventType.MouseUp, Button = "left", X = 10, Y = 20 });
+            Check(!clickScript.SetPoint(0, 1, 2), "key step has no point");
+            Check(clickScript.SetPoint(1, 300, 400) && clickScript.Events[2].X == 300 && clickScript.Events[2].Y == 400,
+                "click partner follows new point");
+            clickScript.Events[2].X = 999;
+            Check(!clickScript.SetPoint(1, 5, 6) && clickScript.Events[2].X == 999, "drag release keeps its point");
+            int px, py;
+            Check(MacroScript.TryParsePoint("300, 400", out px, out py) && px == 300 && py == 400, "parse point");
+            Check(MacroScript.TryParsePoint("（-5，12）", out px, out py) && px == -5 && py == 12, "parse point full-width");
+            Check(!MacroScript.TryParsePoint("300", out px, out py), "parse point rejects one number");
 
             Check(script.GetDelay(0) == 0 && script.GetDelay(1) == 80, "delay from absolute t");
             script.SetDelay(1, 200);

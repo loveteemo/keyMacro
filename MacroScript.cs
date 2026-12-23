@@ -139,6 +139,67 @@ internal sealed class MacroScript
 
     internal void ClearEvents() { Events.Clear(); }
 
+    internal static bool HasPoint(MacroEventType type)
+    {
+        return type == MacroEventType.Move || type == MacroEventType.MouseDown ||
+            type == MacroEventType.MouseUp || type == MacroEventType.Wheel;
+    }
+
+    // 改按下/弹起的坐标时，同一次点击的另一半若原本在同一点，一起改，避免回放变成拖拽。
+    internal bool SetPoint(int index, int x, int y)
+    {
+        if (index < 0 || index >= Events.Count || !HasPoint(Events[index].Type)) return false;
+        MacroEvent e = Events[index];
+        int oldX = e.X, oldY = e.Y;
+        e.X = x;
+        e.Y = y;
+        int partner = FindClickPartner(index);
+        if (partner < 0 || Events[partner].X != oldX || Events[partner].Y != oldY) return false;
+        Events[partner].X = x;
+        Events[partner].Y = y;
+        return true;
+    }
+
+    internal static bool TryParsePoint(string text, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+        string[] parts = (text ?? "")
+            .Replace('，', ',').Replace('(', ' ').Replace(')', ' ').Replace('（', ' ').Replace('）', ' ')
+            .Split(new char[] { ',', ' ', '\t', ';' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2) return false;
+        return int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out x)
+            && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out y);
+    }
+
+    internal int FindClickPartner(int index)
+    {
+        if (index < 0 || index >= Events.Count) return -1;
+        MacroEvent e = Events[index];
+        string button = e.Button ?? "left";
+        if (e.Type == MacroEventType.MouseDown)
+        {
+            for (int j = index + 1; j < Events.Count; j++)
+            {
+                MacroEvent c = Events[j];
+                if (!string.Equals(c.Button ?? "left", button, StringComparison.OrdinalIgnoreCase)) continue;
+                if (c.Type == MacroEventType.MouseUp) return j;
+                if (c.Type == MacroEventType.MouseDown) return -1;
+            }
+        }
+        else if (e.Type == MacroEventType.MouseUp)
+        {
+            for (int j = index - 1; j >= 0; j--)
+            {
+                MacroEvent c = Events[j];
+                if (!string.Equals(c.Button ?? "left", button, StringComparison.OrdinalIgnoreCase)) continue;
+                if (c.Type == MacroEventType.MouseDown) return j;
+                if (c.Type == MacroEventType.MouseUp) return -1;
+            }
+        }
+        return -1;
+    }
+
     internal long GetDelay(int index)
     {
         if (index < 0 || index >= Events.Count) return 0;

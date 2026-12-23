@@ -13,6 +13,7 @@ $sources = @(
     (Join-Path $PSScriptRoot 'Recorder.cs'),
     (Join-Path $PSScriptRoot 'Player.cs'),
     (Join-Path $PSScriptRoot 'MainForm.cs'),
+    (Join-Path $PSScriptRoot 'Update.cs'),
     (Join-Path $PSScriptRoot 'Program.cs')
 )
 $output = Join-Path $PSScriptRoot 'KeyMacro.exe'
@@ -45,35 +46,17 @@ if ($Package) {
     $dist = Join-Path $PSScriptRoot 'dist'
     $scripts = Join-Path $dist 'scripts'
     $srcScripts = Join-Path $PSScriptRoot 'scripts'
-    $backup = Join-Path $env:TEMP ('KeyMacro-scripts-' + [guid]::NewGuid().ToString('N'))
-    $oldExes = Join-Path $env:TEMP ('KeyMacro-exes-' + [guid]::NewGuid().ToString('N'))
-    if (Test-Path $scripts) {
-        New-Item -ItemType Directory -Path $backup | Out-Null
-        Copy-Item -LiteralPath (Join-Path $scripts '*') -Destination $backup -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if (Test-Path $dist) {
-        New-Item -ItemType Directory -Path $oldExes | Out-Null
-        Copy-Item -Path (Join-Path $dist 'KeyMacro-*.exe') -Destination $oldExes -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $dist -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $dist | Out-Null
-    Copy-Item -LiteralPath $output -Destination (Join-Path $dist 'KeyMacro.exe') -Force
+    New-Item -ItemType Directory -Path $scripts -Force | Out-Null
     Copy-Item -LiteralPath $output -Destination (Join-Path $dist ("KeyMacro-" + $version + ".exe")) -Force
-    if (Test-Path $oldExes) {
-        Get-ChildItem -LiteralPath $oldExes -Filter 'KeyMacro-*.exe' | ForEach-Object {
-            if ($_.Name -ne ("KeyMacro-" + $version + ".exe")) {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dist $_.Name) -Force
-            }
-        }
-        Remove-Item -LiteralPath $oldExes -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+        Copy-Item -LiteralPath $output -Destination (Join-Path $dist 'KeyMacro.exe') -Force -ErrorAction Stop
     }
-    New-Item -ItemType Directory -Path $scripts | Out-Null
+    catch {
+        Write-Warning "dist\KeyMacro.exe is in use; close it and rebuild to refresh it. Versioned exe is up to date."
+    }
     if (Test-Path $srcScripts) {
-        Copy-Item -LiteralPath (Join-Path $srcScripts '*') -Destination $scripts -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if (Test-Path $backup) {
-        Copy-Item -LiteralPath (Join-Path $backup '*') -Destination $scripts -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath $srcScripts -File | Where-Object { -not (Test-Path (Join-Path $scripts $_.Name)) } |
+            Copy-Item -Destination $scripts
     }
     Write-Host ("Package ready v" + $version + " (exe + scripts):")
     Get-ChildItem -LiteralPath $dist | Select-Object Name, Length, FullName

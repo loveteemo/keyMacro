@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -38,11 +38,23 @@ internal sealed class MainForm : Form
     private readonly TextBox delayEdit = new TextBox();
     private readonly Label delayHint = new Label();
     private int delayEditIndex = -1;
+    private int dragSelectAnchor = -1;
     private readonly Button recordButton = new Button();
     private readonly Button stopButton = new Button();
     private readonly Button playButton = new Button();
     private readonly Button panicButton = new Button();
     private readonly Button editButton = new Button();
+    private readonly Button aboutButton = new Button();
+    private readonly Label cursorLabel = new Label();
+    private Action<int, int> pickHandler;
+    private bool pickSwallowUp;
+    private bool editingPoint;
+    private readonly PickTip pickTip = new PickTip();
+    private long pickTipHideAt;
+    private Button pickButton;
+    private int hookCursorX;
+    private int hookCursorY;
+    private long lastCursorLabelMs;
     private readonly HotkeyBox recordHotkeyBox = new HotkeyBox();
     private readonly HotkeyBox stopHotkeyBox = new HotkeyBox();
     private readonly HotkeyBox playHotkeyBox = new HotkeyBox();
@@ -51,6 +63,9 @@ internal sealed class MainForm : Form
     private readonly CheckBox recordMoveBox = new CheckBox();
     private readonly TabControl tabs = new TabControl();
     private readonly Panel editorPanel = new Panel();
+    private readonly Label homeHint = new Label();
+    private const int EditorTop = 220;
+    private const int CollapsedHeight = 360;
     private readonly Color playStepColor = UiTheme.OkSoft;
     private bool editorExpanded;
 
@@ -60,6 +75,7 @@ internal sealed class MainForm : Form
     private string currentPath;
     private bool refreshingUi;
     private long lastRecordStatusMs;
+    private long playStartedMs;
     private int dragEventIndex = -1;
     private int dragHighlightIndex = -1;
     private int insertLineEventIndex = -1;
@@ -82,10 +98,10 @@ internal sealed class MainForm : Form
     internal MainForm(Player customPlayer)
     {
         player = customPlayer ?? new Player();
-        Text = "KeyMacro · 按键精灵";
+        Text = "KeyMacro " + Program.Version + " · 按键精灵";
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(540, 336);
-        MinimumSize = new Size(520, 320);
+        ClientSize = new Size(540, CollapsedHeight);
+        MinimumSize = new Size(540, 380);
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
@@ -132,7 +148,7 @@ internal sealed class MainForm : Form
         status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         UiTheme.StyleStatus(status, AppState.Idle);
 
-        tabs.SetBounds(10, 46, 520, 280);
+        tabs.SetBounds(10, 46, 520, CollapsedHeight - 56);
         tabs.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         tabs.Font = UiTheme.BodyBold;
         TabPage homeTab = new TabPage("  主页  ");
@@ -145,7 +161,7 @@ internal sealed class MainForm : Form
         Label libLabel = new Label { Text = "脚本", AutoSize = true, Location = new Point(12, 16) };
         UiTheme.StyleLabel(libLabel, true);
         scriptLibraryBox.DropDownStyle = ComboBoxStyle.DropDown;
-        scriptLibraryBox.SetBounds(48, 12, 210, 28);
+        scriptLibraryBox.SetBounds(48, 12, 206, 28);
         scriptLibraryBox.Text = "untitled";
         UiTheme.StyleInput(scriptLibraryBox);
         scriptLibraryBox.SelectedIndexChanged += delegate
@@ -154,109 +170,135 @@ internal sealed class MainForm : Form
             if (scriptLibraryBox.SelectedIndex >= 0) LoadSelectedLibraryScript();
         };
         scriptLibraryBox.Leave += delegate { SyncNameFromLibraryBox(); };
-        Button loadScriptButton = new Button { Text = "加载", Location = new Point(266, 10), Size = new Size(54, 30) };
+        Button loadScriptButton = new Button { Text = "加载", Location = new Point(262, 10), Size = new Size(56, 30) };
         loadScriptButton.Click += delegate { LoadSelectedLibraryScript(); };
-        Button renameButton = new Button { Text = "重命名", Location = new Point(324, 10), Size = new Size(62, 30) };
+        Button renameButton = new Button { Text = "重命名", Location = new Point(322, 10), Size = new Size(66, 30) };
         renameButton.Click += delegate { RenameScript(); };
-        Button deleteScriptButton = new Button { Text = "删除", Location = new Point(390, 10), Size = new Size(54, 30) };
+        Button deleteScriptButton = new Button { Text = "删除", Location = new Point(392, 10), Size = new Size(52, 30) };
         deleteScriptButton.Click += delegate { DeleteSelectedScript(); };
-        Button refreshLibButton = new Button { Text = "刷新", Location = new Point(448, 10), Size = new Size(50, 30) };
+        Button refreshLibButton = new Button { Text = "刷新", Location = new Point(448, 10), Size = new Size(52, 30) };
         refreshLibButton.Click += delegate { RefreshScriptLibrary(); };
         UiTheme.StyleButton(loadScriptButton, ButtonRole.Ghost);
         UiTheme.StyleButton(renameButton, ButtonRole.Ghost);
         UiTheme.StyleButton(deleteScriptButton, ButtonRole.Ghost);
         UiTheme.StyleButton(refreshLibButton, ButtonRole.Ghost);
 
-        editButton.Text = "编辑步骤";
-        editButton.SetBounds(12, 48, 96, 30);
-        editButton.Click += delegate { ToggleEditor(); };
-        Button saveButtonTop = new Button { Text = "保存", Location = new Point(116, 48), Size = new Size(64, 30) };
-        saveButtonTop.Click += delegate { SaveScript(); };
-        Button clearButtonTop = new Button { Text = "清空", Location = new Point(186, 48), Size = new Size(64, 30) };
-        clearButtonTop.Click += delegate { ClearScript(); };
-        UiTheme.StyleButton(editButton, ButtonRole.Primary);
-        UiTheme.StyleButton(saveButtonTop, ButtonRole.Ghost);
-        UiTheme.StyleButton(clearButtonTop, ButtonRole.Ghost);
-
         GroupBox runGroup = new GroupBox
         {
-            Text = "录制 / 播放",
-            Location = new Point(12, 88),
-            Size = new Size(486, 112)
+            Text = "播放",
+            Location = new Point(12, 50),
+            Size = new Size(488, 96)
         };
         UiTheme.StyleGroup(runGroup);
-        recordButton.Text = "录制";
-        recordButton.SetBounds(16, 28, 108, 38);
-        recordButton.Click += delegate { StartRecording(); };
-        recordButton.MouseDoubleClick += delegate
-        {
-            tabs.SelectedIndex = 1;
-            recordHotkeyBox.Focus();
-        };
-        stopButton.Text = "停止";
-        stopButton.SetBounds(132, 28, 108, 38);
-        stopButton.Click += delegate { StopAll(); };
-        playButton.Text = "播放";
-        playButton.SetBounds(248, 28, 108, 38);
+        playButton.SetBounds(16, 28, 150, 52);
         playButton.Click += delegate { StartPlayback(); };
-        panicButton.Text = "紧急停止";
-        panicButton.SetBounds(364, 28, 106, 38);
+        panicButton.SetBounds(174, 28, 120, 52);
         panicButton.Click += delegate { EmergencyStop(); };
-        UiTheme.StyleButton(recordButton, ButtonRole.Primary);
-        UiTheme.StyleButton(stopButton, ButtonRole.Normal);
         UiTheme.StyleButton(playButton, ButtonRole.Success);
         UiTheme.StyleButton(panicButton, ButtonRole.Danger);
+        playButton.Font = UiTheme.Title;
+        panicButton.Font = UiTheme.Title;
 
-        Label loopsLabel = new Label { Text = "循环", AutoSize = true, Location = new Point(16, 80) };
+        Label loopsLabel = new Label { Text = "循环", AutoSize = true, Location = new Point(314, 32) };
         UiTheme.StyleLabel(loopsLabel, true);
-        loopsBox.SetBounds(52, 76, 64, 26);
+        loopsBox.SetBounds(350, 28, 64, 26);
         loopsBox.Minimum = 0;
         loopsBox.Maximum = 9999;
         loopsBox.Value = 1;
         UiTheme.StyleInput(loopsBox);
-        Label loopsHint = new Label { Text = "0=无限", AutoSize = true, Location = new Point(122, 80) };
+        Label loopsHint = new Label { Text = "0=无限", AutoSize = true, Location = new Point(420, 32) };
         UiTheme.StyleLabel(loopsHint, true);
-        Label speedLabel = new Label { Text = "速度", AutoSize = true, Location = new Point(190, 80) };
+        Label speedLabel = new Label { Text = "速度", AutoSize = true, Location = new Point(314, 62) };
         UiTheme.StyleLabel(speedLabel, true);
-        speedBox.SetBounds(226, 76, 64, 26);
+        speedBox.SetBounds(350, 58, 64, 26);
         speedBox.DecimalPlaces = 1;
         speedBox.Minimum = 0.5M;
         speedBox.Maximum = 5.0M;
         speedBox.Increment = 0.1M;
         speedBox.Value = 1.0M;
         UiTheme.StyleInput(speedBox);
-        Label speedUnit = new Label { Text = "倍", AutoSize = true, Location = new Point(296, 80) };
+        Label speedUnit = new Label { Text = "倍", AutoSize = true, Location = new Point(420, 62) };
         UiTheme.StyleLabel(speedUnit, true);
         runGroup.Controls.AddRange(new Control[]
         {
-            recordButton, stopButton, playButton, panicButton,
-            loopsLabel, loopsBox, loopsHint, speedLabel, speedBox, speedUnit
+            playButton, panicButton, loopsLabel, loopsBox, loopsHint, speedLabel, speedBox, speedUnit
         });
 
-        Label homeHint = new Label
-        {
-            Text = "脚本框可输入名称或下拉选择 · 双击「录制」设置热键（Ctrl+F6~F9）",
-            AutoSize = true,
-            Location = new Point(12, 208)
-        };
+        editButton.Text = "编辑步骤";
+        editButton.SetBounds(12, 156, 96, 30);
+        editButton.Click += delegate { ToggleEditor(); };
+        Button saveButtonTop = new Button { Text = "保存", Location = new Point(116, 156), Size = new Size(64, 30) };
+        saveButtonTop.Click += delegate { SaveScript(); };
+        Button clearButtonTop = new Button { Text = "清空", Location = new Point(186, 156), Size = new Size(64, 30) };
+        clearButtonTop.Click += delegate { ClearScript(); };
+        UiTheme.StyleButton(editButton, ButtonRole.Primary);
+        UiTheme.StyleButton(saveButtonTop, ButtonRole.Ghost);
+        UiTheme.StyleButton(clearButtonTop, ButtonRole.Ghost);
+        pickButton = new Button { Text = "取坐标", Location = new Point(258, 156), Size = new Size(72, 30) };
+        pickButton.Click += delegate { StartPick("取屏幕坐标", CopyPickedPoint); };
+        UiTheme.StyleButton(pickButton, ButtonRole.Ghost);
+        cursorLabel.SetBounds(340, 163, 160, 20);
+        cursorLabel.Text = "鼠标 X -, Y -";
+        UiTheme.StyleLabel(cursorLabel, true);
+
+        homeHint.AutoSize = true;
+        homeHint.Location = new Point(12, 196);
         UiTheme.StyleLabel(homeHint, true);
 
         editorPanel.Visible = false;
         editorPanel.BackColor = UiTheme.Bg;
-        editorPanel.SetBounds(12, 232, 486, 280);
+        editorPanel.SetBounds(12, EditorTop, 486, 280);
         editorPanel.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
         homeTab.Controls.AddRange(new Control[]
         {
             libLabel, scriptLibraryBox, loadScriptButton, renameButton, deleteScriptButton, refreshLibButton,
-            editButton, saveButtonTop, clearButtonTop, runGroup, homeHint, editorPanel
+            runGroup, editButton, saveButtonTop, clearButtonTop, pickButton, cursorLabel, homeHint, editorPanel
+        });
+
+        GroupBox recordGroup = new GroupBox
+        {
+            Text = "录制",
+            Location = new Point(12, 12),
+            Size = new Size(488, 106)
+        };
+        UiTheme.StyleGroup(recordGroup);
+        recordButton.SetBounds(16, 26, 100, 34);
+        recordButton.Click += delegate { StartRecording(); };
+        stopButton.SetBounds(124, 26, 100, 34);
+        stopButton.Click += delegate { StopAll(); };
+        UiTheme.StyleButton(recordButton, ButtonRole.Primary);
+        UiTheme.StyleButton(stopButton, ButtonRole.Normal);
+        Label recordHint = new Label { Text = "平时用热键录制即可，不必回到这里", AutoSize = true, Location = new Point(238, 36) };
+        UiTheme.StyleLabel(recordHint, true);
+        Label coordLabel = new Label { Text = "坐标", AutoSize = true, Location = new Point(16, 74) };
+        UiTheme.StyleLabel(coordLabel, true);
+        coordBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        coordBox.Items.AddRange(new object[] { "窗口相对", "屏幕绝对" });
+        coordBox.SelectedIndex = 1;
+        coordBox.SetBounds(56, 70, 130, 28);
+        UiTheme.StyleInput(coordBox);
+        coordBox.SelectedIndexChanged += delegate
+        {
+            if (!refreshingUi)
+                script.CoordMode = coordBox.SelectedIndex == 1 ? CoordMode.Screen : CoordMode.Window;
+        };
+        recordMoveBox.Text = "记录鼠标移动";
+        recordMoveBox.SetBounds(210, 72, 130, 26);
+        recordMoveBox.Checked = true;
+        UiTheme.StyleCheckBox(recordMoveBox);
+        recordMoveBox.CheckedChanged += delegate { recorder.RecordMouseMove = recordMoveBox.Checked; };
+        recorder.RecordMouseMove = true;
+        recordGroup.Controls.AddRange(new Control[]
+        {
+            recordButton, stopButton, recordHint, coordLabel, coordBox, recordMoveBox
         });
 
         GroupBox hotkeyGroup = new GroupBox
         {
             Text = "全局热键",
-            Location = new Point(12, 12),
-            Size = new Size(486, 118)
+            Location = new Point(12, 126),
+            Size = new Size(488, 100)
         };
         UiTheme.StyleGroup(hotkeyGroup);
         Label recHk = new Label { Text = "录制", AutoSize = true, Location = new Point(16, 32) };
@@ -265,13 +307,13 @@ internal sealed class MainForm : Form
         Label stopHk = new Label { Text = "停止", AutoSize = true, Location = new Point(210, 32) };
         UiTheme.StyleLabel(stopHk, true);
         stopHotkeyBox.SetBounds(250, 28, 130, 28);
-        Label playHk = new Label { Text = "播放", AutoSize = true, Location = new Point(16, 70) };
+        Label playHk = new Label { Text = "播放", AutoSize = true, Location = new Point(16, 66) };
         UiTheme.StyleLabel(playHk, true);
-        playHotkeyBox.SetBounds(56, 66, 130, 28);
-        Label panicHk = new Label { Text = "紧急", AutoSize = true, Location = new Point(210, 70) };
+        playHotkeyBox.SetBounds(56, 62, 130, 28);
+        Label panicHk = new Label { Text = "紧急", AutoSize = true, Location = new Point(210, 66) };
         UiTheme.StyleLabel(panicHk, true);
-        panicHotkeyBox.SetBounds(250, 66, 130, 28);
-        Button applyHotkeysButton = new Button { Text = "应用热键", Location = new Point(396, 64), Size = new Size(74, 30) };
+        panicHotkeyBox.SetBounds(250, 62, 130, 28);
+        Button applyHotkeysButton = new Button { Text = "应用热键", Location = new Point(398, 60), Size = new Size(74, 30) };
         applyHotkeysButton.Click += delegate { ApplyHotkeysFromBoxes(true); };
         UiTheme.StyleButton(applyHotkeysButton, ButtonRole.Primary);
         EventHandler recordingChanged = delegate { OnHotkeyRecordingChanged(); };
@@ -288,45 +330,27 @@ internal sealed class MainForm : Form
             recHk, recordHotkeyBox, stopHk, stopHotkeyBox, playHk, playHotkeyBox, panicHk, panicHotkeyBox, applyHotkeysButton
         });
 
-        GroupBox optionGroup = new GroupBox
-        {
-            Text = "录制选项",
-            Location = new Point(12, 140),
-            Size = new Size(486, 72)
-        };
-        UiTheme.StyleGroup(optionGroup);
-        Label coordLabel = new Label { Text = "坐标", AutoSize = true, Location = new Point(16, 34) };
-        UiTheme.StyleLabel(coordLabel, true);
-        coordBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        coordBox.Items.AddRange(new object[] { "窗口相对", "屏幕绝对" });
-        coordBox.SelectedIndex = 1;
-        coordBox.SetBounds(56, 30, 130, 28);
-        UiTheme.StyleInput(coordBox);
-        coordBox.SelectedIndexChanged += delegate
-        {
-            if (!refreshingUi)
-                script.CoordMode = coordBox.SelectedIndex == 1 ? CoordMode.Screen : CoordMode.Window;
-        };
-        recordMoveBox.Text = "记录鼠标移动";
-        recordMoveBox.SetBounds(210, 32, 130, 26);
-        recordMoveBox.Checked = true;
-        UiTheme.StyleCheckBox(recordMoveBox);
-        recordMoveBox.CheckedChanged += delegate { recorder.RecordMouseMove = recordMoveBox.Checked; };
-        recorder.RecordMouseMove = true;
-        optionGroup.Controls.AddRange(new Control[] { coordLabel, coordBox, recordMoveBox });
-
         Label setHint = new Label
         {
             Text = "热键修改后点「应用热键」生效，并写入 KeyMacro.ini。",
             AutoSize = true,
-            Location = new Point(12, 224)
+            Location = new Point(12, 240)
         };
         UiTheme.StyleLabel(setHint, true);
-        settingsTab.Controls.AddRange(new Control[] { hotkeyGroup, optionGroup, setHint });
+        aboutButton.Text = "关于";
+        aboutButton.SetBounds(428, 234, 72, 28);
+        aboutButton.Click += delegate
+        {
+            using (AboutDialog dialog = new AboutDialog(this, delegate { return state == AppState.Idle; }))
+                dialog.ShowDialog(this);
+        };
+        UiTheme.StyleButton(aboutButton, ButtonRole.Ghost);
+        settingsTab.Controls.AddRange(new Control[] { recordGroup, hotkeyGroup, setHint, aboutButton });
 
         GroupBox stepsGroup = new GroupBox
         {
             Text = "脚本步骤",
+            Size = new Size(514, 274), // 子控件按此尺寸计算锚定边距，必须先于 AddRange
             Dock = DockStyle.Fill
         };
         UiTheme.StyleGroup(stepsGroup);
@@ -350,15 +374,21 @@ internal sealed class MainForm : Form
         stepList.FullRowSelect = true;
         stepList.GridLines = true;
         stepList.HideSelection = false;
-        stepList.MultiSelect = false;
+        stepList.MultiSelect = true;
         stepList.AllowDrop = true;
         stepList.OwnerDraw = true;
         stepList.SetBounds(12, 52, 330, 210);
         stepList.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-        stepList.Columns.Add("序号", 48);
-        stepList.Columns.Add("间隔(ms)", 78);
-        stepList.Columns.Add("动作", 180);
+        stepList.Columns.Add("序号", 44);
+        stepList.Columns.Add("间隔(ms)", 70);
+        stepList.Columns.Add("坐标", 92);
+        stepList.Columns.Add("动作", 200);
         UiTheme.StyleListView(stepList);
+        stepList.ClientSizeChanged += delegate
+        {
+            int rest = stepList.ClientSize.Width - stepList.Columns[0].Width - stepList.Columns[1].Width - stepList.Columns[2].Width;
+            stepList.Columns[3].Width = Math.Max(120, rest);
+        };
         stepList.SelectedIndexChanged += delegate { LoadSelectedDelay(); };
         stepList.ItemDrag += StepList_ItemDrag;
         stepList.DragEnter += StepList_DragEnter;
@@ -367,6 +397,38 @@ internal sealed class MainForm : Form
         stepList.DragDrop += StepList_DragDrop;
         stepList.KeyDown += StepList_KeyDown;
         stepList.MouseDoubleClick += StepList_MouseDoubleClick;
+        ContextMenuStrip stepMenu = new ContextMenuStrip();
+        ToolStripMenuItem pointMenuItem = new ToolStripMenuItem("点屏幕改坐标");
+        pointMenuItem.Click += delegate { StartPickForSelected(); };
+        ToolStripMenuItem typePointMenuItem = new ToolStripMenuItem("输入新坐标");
+        typePointMenuItem.Click += delegate
+        {
+            int idx = GetSelectedEventIndex();
+            if (idx >= 0) BeginInlineEdit(idx, true);
+        };
+        ToolStripMenuItem deleteMenuItem = new ToolStripMenuItem("删除此步骤");
+        deleteMenuItem.Click += delegate { DeleteSelected(); };
+        stepMenu.Items.Add(pointMenuItem);
+        stepMenu.Items.Add(typePointMenuItem);
+        stepMenu.Items.Add(new ToolStripSeparator());
+        stepMenu.Items.Add(deleteMenuItem);
+        stepMenu.Opening += delegate(object sender, CancelEventArgs e)
+        {
+            int count = stepList.SelectedItems.Count;
+            if (state != AppState.Idle || count <= 0) { e.Cancel = true; return; }
+            int idx = GetSelectedEventIndex();
+            bool pointStep = count == 1 && idx >= 0 && idx < script.Events.Count && MacroScript.HasPoint(script.Events[idx].Type);
+            pointMenuItem.Visible = pointStep;
+            typePointMenuItem.Visible = pointStep;
+            stepMenu.Items[2].Visible = pointStep;
+            deleteMenuItem.Text = count > 1
+                ? string.Format(CultureInfo.InvariantCulture, "删除选中的 {0} 个步骤", count)
+                : "删除此步骤";
+        };
+        stepList.ContextMenuStrip = stepMenu;
+        stepList.MouseDown += StepList_MouseDown;
+        stepList.MouseMove += StepList_MouseMove;
+        stepList.MouseUp += delegate { dragSelectAnchor = -1; };
         stepList.DrawColumnHeader += delegate(object sender, DrawListViewColumnHeaderEventArgs e) { e.DrawDefault = true; };
         stepList.DrawItem += StepList_DrawItem;
         stepList.DrawSubItem += StepList_DrawSubItem;
@@ -459,16 +521,16 @@ internal sealed class MainForm : Form
         if (expanded)
         {
             MinimumSize = new Size(540, 620);
-            if (ClientSize.Height < 600)
-                ClientSize = new Size(Math.Max(ClientSize.Width, 540), 640);
+            if (ClientSize.Height < 600 || ClientSize.Width < 660)
+                ClientSize = new Size(Math.Max(ClientSize.Width, 660), Math.Max(ClientSize.Height, 640));
             LayoutEditorPanel();
             editorPanel.BringToFront();
             RefreshEventList();
         }
         else
         {
-            MinimumSize = new Size(520, 320);
-            ClientSize = new Size(Math.Max(ClientSize.Width, 540), 336);
+            MinimumSize = new Size(540, 380);
+            ClientSize = new Size(540, CollapsedHeight);
         }
     }
 
@@ -476,7 +538,7 @@ internal sealed class MainForm : Form
     {
         if (!editorExpanded || editorPanel.Parent == null) return;
         Control parent = editorPanel.Parent;
-        int top = 232;
+        int top = EditorTop;
         int width = Math.Max(200, parent.ClientSize.Width - 24);
         int height = Math.Max(160, parent.ClientSize.Height - top - 12);
         editorPanel.SetBounds(12, top, width, height);
@@ -484,7 +546,8 @@ internal sealed class MainForm : Form
 
     private void StepList_ItemDrag(object sender, ItemDragEventArgs e)
     {
-        if (state != AppState.Idle) return;
+        if (state != AppState.Idle || (Control.ModifierKeys & Keys.Alt) == 0) return;
+        dragSelectAnchor = -1;
         ListViewItem item = e.Item as ListViewItem;
         if (item == null) return;
         dragEventIndex = GetEventIndex(item);
@@ -692,13 +755,56 @@ internal sealed class MainForm : Form
     private void DeleteSelected()
     {
         if (state != AppState.Idle) return;
-        int index = GetSelectedEventIndex();
-        if (index < 0) return;
-        script.RemoveEvent(index);
+        if (delayEditIndex >= 0) { delayEditIndex = -1; editingPoint = false; delayEdit.Visible = false; }
+        if (stepList.SelectedItems.Count == 0) return;
+        List<int> indices = new List<int>();
+        for (int i = 0; i < stepList.SelectedItems.Count; i++)
+        {
+            int idx = GetEventIndex(stepList.SelectedItems[i]);
+            if (idx >= 0) indices.Add(idx);
+        }
+        if (indices.Count == 0) return;
+        indices.Sort();
+        int first = indices[0];
+        for (int i = indices.Count - 1; i >= 0; i--)
+            script.RemoveEvent(indices[i]);
         RefreshEventList();
         if (script.Events.Count > 0)
-            SelectEventIndex(Math.Min(index, script.Events.Count - 1));
+            SelectEventIndex(Math.Min(first, script.Events.Count - 1));
         UpdateStatus();
+    }
+
+    private void StepList_MouseDown(object sender, MouseEventArgs e)
+    {
+        ListViewHitTestInfo hit = stepList.HitTest(e.X, e.Y);
+        if (e.Button == MouseButtons.Right)
+        {
+            if (hit.Item != null && !hit.Item.Selected)
+            {
+                stepList.SelectedItems.Clear();
+                hit.Item.Selected = true;
+            }
+            return;
+        }
+        if (e.Button == MouseButtons.Left && (Control.ModifierKeys & (Keys.Control | Keys.Shift | Keys.Alt)) == 0 && hit.Item != null)
+            dragSelectAnchor = hit.Item.Index;
+        else
+            dragSelectAnchor = -1;
+    }
+
+    private void StepList_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (dragSelectAnchor < 0 || (e.Button & MouseButtons.Left) == 0 || stepList.Items.Count == 0) return;
+        int y = Math.Max(0, Math.Min(e.Y, stepList.ClientSize.Height - 1));
+        ListViewHitTestInfo hit = stepList.HitTest(Math.Max(4, Math.Min(e.X, stepList.ClientSize.Width - 4)), y);
+        if (hit.Item == null) return;
+        int lo = Math.Min(dragSelectAnchor, hit.Item.Index);
+        int hi = Math.Max(dragSelectAnchor, hit.Item.Index);
+        stepList.BeginUpdate();
+        for (int i = 0; i < stepList.Items.Count; i++)
+            stepList.Items[i].Selected = (i >= lo && i <= hi);
+        stepList.EndUpdate();
+        hit.Item.EnsureVisible();
     }
 
     private void StepList_MouseDoubleClick(object sender, MouseEventArgs e)
@@ -708,6 +814,14 @@ internal sealed class MainForm : Form
         if (hit.Item == null) return;
         int index = GetEventIndex(hit.Item);
         if (index < 0) return;
+        bool onPoint = hit.Item.SubItems.Count > 2 && hit.Item.SubItems[2].Bounds.Contains(e.Location)
+            && MacroScript.HasPoint(script.Events[index].Type);
+        BeginInlineEdit(index, onPoint);
+    }
+
+    private void BeginInlineEdit(int index, bool point)
+    {
+        if (state != AppState.Idle || index < 0 || index >= script.Events.Count) return;
         if (delayEditIndex >= 0) CommitDelayEdit();
         ListViewItem item = null;
         for (int i = 0; i < stepList.Items.Count; i++)
@@ -718,17 +832,37 @@ internal sealed class MainForm : Form
                 break;
             }
         }
-        if (item == null || item.SubItems.Count < 2) return;
+        if (item == null || item.SubItems.Count < 3) return;
+        MacroEvent target = script.Events[index];
+        if (point && !MacroScript.HasPoint(target.Type)) point = false;
         item.EnsureVisible();
-        Rectangle cell = item.SubItems[1].Bounds;
+        Rectangle cell = item.SubItems[point ? 2 : 1].Bounds;
         Point local = editorPanel.PointToClient(stepList.PointToScreen(cell.Location));
         delayEditIndex = index;
-        delayEdit.Text = script.GetDelay(index).ToString(CultureInfo.InvariantCulture);
-        delayEdit.SetBounds(local.X, local.Y, Math.Max(cell.Width, 64), Math.Max(cell.Height, 22));
+        editingPoint = point;
+        delayEdit.Text = point
+            ? string.Format(CultureInfo.InvariantCulture, "{0}, {1}", target.X, target.Y)
+            : script.GetDelay(index).ToString(CultureInfo.InvariantCulture);
+        delayEdit.TextAlign = point ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        delayEdit.SetBounds(local.X, local.Y, Math.Max(cell.Width, point ? 96 : 64), Math.Max(cell.Height, 22));
         delayEdit.Visible = true;
         delayEdit.BringToFront();
         delayEdit.Focus();
         delayEdit.SelectAll();
+        if (point)
+        {
+            status.Text = "● 输入新坐标（如 300, 400，可直接粘贴「取坐标」的结果），回车确认 · 右键可选「点屏幕改坐标」";
+            status.ForeColor = UiTheme.Warn;
+        }
+    }
+
+    private void StartPickForSelected()
+    {
+        int index = GetSelectedEventIndex();
+        if (index < 0 || index >= script.Events.Count || !MacroScript.HasPoint(script.Events[index].Type)) return;
+        MacroEvent target = script.Events[index];
+        StartPick("修改第 " + (index + 1).ToString(CultureInfo.InvariantCulture) + " 行坐标",
+            delegate(int x, int y) { EditEventPoint(target, x, y); });
     }
 
     private void DelayEdit_KeyDown(object sender, KeyEventArgs e)
@@ -743,6 +877,11 @@ internal sealed class MainForm : Form
             e.SuppressKeyPress = true;
             delayEditIndex = -1;
             delayEdit.Visible = false;
+            if (editingPoint)
+            {
+                editingPoint = false;
+                UpdateStatus();
+            }
         }
     }
 
@@ -753,6 +892,21 @@ internal sealed class MainForm : Form
         string text = (delayEdit.Text ?? "").Trim();
         delayEditIndex = -1;
         delayEdit.Visible = false;
+        if (editingPoint)
+        {
+            editingPoint = false;
+            int px, py;
+            if (index >= script.Events.Count) return;
+            if (!MacroScript.TryParsePoint(text, out px, out py))
+            {
+                UpdateStatus();
+                status.Text = "● 坐标格式不对，请输入像 300, 400 这样的两个数字";
+                status.ForeColor = UiTheme.Danger;
+                return;
+            }
+            ApplyEventPoint(index, px, py);
+            return;
+        }
         long value;
         if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)) return;
         if (value < 0) value = 0;
@@ -775,6 +929,14 @@ internal sealed class MainForm : Form
         refreshingUi = true;
         try
         {
+            int selCount = stepList.SelectedItems.Count;
+            if (selCount > 1)
+            {
+                delayBox.Enabled = false;
+                delayBox.Value = 0;
+                delayHint.Text = "已选 " + selCount.ToString(CultureInfo.InvariantCulture) + " 行";
+                return;
+            }
             int index = GetSelectedEventIndex();
             if (index < 0)
             {
@@ -815,12 +977,14 @@ internal sealed class MainForm : Form
 
     private void UpdateToolbarHotkeyLabels()
     {
-        recordButton.Text = "录制";
-        stopButton.Text = "停止";
-        playButton.Text = "播放";
+        recordButton.Text = "● 录制";
+        stopButton.Text = "■ 停止";
+        playButton.Text = "▶  播放";
         panicButton.Text = "紧急停止";
+        homeHint.Text = "热键  录制 " + hotkeyRecord.ToDisplay() + " · 停止 " + hotkeyStop.ToDisplay()
+            + " · 播放 " + hotkeyPlay.ToDisplay() + " · 紧急停止 " + hotkeyPanic.ToDisplay();
         ToolTip tip = new ToolTip();
-        tip.SetToolTip(recordButton, "热键 " + hotkeyRecord.ToDisplay() + " · 双击打开设置");
+        tip.SetToolTip(recordButton, "热键 " + hotkeyRecord.ToDisplay());
         tip.SetToolTip(stopButton, "热键 " + hotkeyStop.ToDisplay());
         tip.SetToolTip(playButton, "热键 " + hotkeyPlay.ToDisplay());
         tip.SetToolTip(panicButton, "热键 " + hotkeyPanic.ToDisplay());
@@ -946,6 +1110,14 @@ internal sealed class MainForm : Form
         base.WndProc(ref m);
     }
 
+    private string FormatPlayedDuration()
+    {
+        long ms = playStartedMs > 0 ? clock.ElapsedMilliseconds - playStartedMs : 0;
+        if (ms < 0) ms = 0;
+        long totalSec = ms / 1000;
+        return string.Format(CultureInfo.InvariantCulture, "本次已执行 {0} 分 {1} 秒", totalSec / 60, totalSec % 60);
+    }
+
     private void UpdateStatus()
     {
         string extra = script.Events.Count > 0
@@ -967,8 +1139,8 @@ internal sealed class MainForm : Form
                     ? string.Format(CultureInfo.InvariantCulture, "第 {0} 轮（无限）", round)
                     : string.Format(CultureInfo.InvariantCulture, "第 {0}/{1} 轮", round, player.TotalLoops);
                 status.Text = string.Format(CultureInfo.InvariantCulture,
-                    "播放中 · 第 {0}/{1} 步 · {2}{3}{4}",
-                    step, total, roundText, extra, file);
+                    "播放中 · {0} · 第 {1}/{2} 步 · {3}{4}{5}",
+                    FormatPlayedDuration(), step, total, roundText, extra, file);
                 break;
             }
             default:
@@ -997,6 +1169,9 @@ internal sealed class MainForm : Form
             if (!EventMatchesFilter(e, i)) continue;
             ListViewItem item = new ListViewItem((i + 1).ToString(CultureInfo.InvariantCulture));
             item.SubItems.Add(script.GetDelay(i).ToString(CultureInfo.InvariantCulture));
+            item.SubItems.Add(MacroScript.HasPoint(e.Type)
+                ? string.Format(CultureInfo.InvariantCulture, "({0}, {1})", e.X, e.Y)
+                : "");
             item.SubItems.Add(MacroEvent.StepLabel(i, e));
             item.Tag = i;
             if (i == playingIndex) item.BackColor = playStepColor;
@@ -1368,6 +1543,7 @@ internal sealed class MainForm : Form
     internal bool TryStartRecording(out string error)
     {
         error = null;
+        if (pickHandler != null) { pickHandler = null; EndPickVisuals(); }
         if (state == AppState.Playing)
             player.EmergencyStop();
         SyncScriptMetaFromUi();
@@ -1384,6 +1560,8 @@ internal sealed class MainForm : Form
     private void StopAll()
     {
         bool justRecorded = false;
+        bool wasPlaying = state == AppState.Playing;
+        string played = wasPlaying ? FormatPlayedDuration() : null;
         if (state == AppState.Recording)
         {
             List<MacroEvent> captured = recorder.Stop();
@@ -1397,15 +1575,19 @@ internal sealed class MainForm : Form
         UpdateStatus();
         if (justRecorded && !editorExpanded)
             status.Text = "● 录制完成 · " + script.Events.Count + " 步 · 点「编辑步骤」可查看";
+        else if (wasPlaying && played != null)
+            status.Text = "● 已停止 · " + played;
     }
 
     private void EmergencyStop()
     {
+        bool wasPlaying = state == AppState.Playing;
+        string played = wasPlaying ? FormatPlayedDuration() : null;
         if (state == AppState.Recording) recorder.Stop();
         player.EmergencyStop();
         state = AppState.Idle;
         UpdateStatus();
-        status.Text = "● 已紧急停止";
+        status.Text = wasPlaying && played != null ? "● 已紧急停止 · " + played : "● 已紧急停止";
         status.ForeColor = Color.Firebrick;
     }
 
@@ -1419,6 +1601,7 @@ internal sealed class MainForm : Form
     internal bool TryStartPlayback(out string error)
     {
         error = null;
+        if (pickHandler != null) { pickHandler = null; EndPickVisuals(); }
         if (state == AppState.Recording) StopAll();
         SyncScriptMetaFromUi();
         if (script.Events.Count == 0)
@@ -1448,7 +1631,8 @@ internal sealed class MainForm : Form
             screenY = e.Y;
             return true;
         });
-        player.Start(clock.ElapsedMilliseconds);
+        playStartedMs = clock.ElapsedMilliseconds;
+        player.Start(playStartedMs);
         state = AppState.Playing;
         RefreshEventList();
         UpdateStatus();
@@ -1458,6 +1642,17 @@ internal sealed class MainForm : Form
     private void OnTimerTick()
     {
         long now = clock.ElapsedMilliseconds;
+        if (now - lastCursorLabelMs >= 30)
+        {
+            lastCursorLabelMs = now;
+            cursorLabel.Text = string.Format(CultureInfo.InvariantCulture, "鼠标 X {0}, Y {1}", hookCursorX, hookCursorY);
+            if (pickHandler != null) UpdatePickTip();
+            else if (pickTipHideAt > 0 && now >= pickTipHideAt)
+            {
+                pickTipHideAt = 0;
+                pickTip.Hide();
+            }
+        }
         if (state == AppState.Recording)
         {
             if (script.CoordMode == CoordMode.Window && now - lastRecordStatusMs >= 200)
@@ -1479,7 +1674,7 @@ internal sealed class MainForm : Form
         {
             state = AppState.Idle;
             RefreshEventList();
-            status.Text = "● 播放失败，已紧急停止。请检查目标程序权限。";
+            status.Text = "● 播放失败，已紧急停止 · " + FormatPlayedDuration() + "。请检查目标程序权限。";
             status.ForeColor = Color.Firebrick;
             return;
         }
@@ -1488,7 +1683,7 @@ internal sealed class MainForm : Form
             state = AppState.Idle;
             RefreshEventList();
             UpdateStatus();
-            status.Text = "● 播放完成 · 共 " + script.Events.Count + " 步";
+            status.Text = "● 播放完成 · 共 " + script.Events.Count + " 步 · " + FormatPlayedDuration();
             status.ForeColor = Color.ForestGreen;
             return;
         }
@@ -1578,6 +1773,12 @@ internal sealed class MainForm : Form
 
         int vk = (int)data.VirtualKey;
         bool injected = (data.Flags & (Native.LlkhfInjected | Native.LlkhfLowerInjected)) != 0;
+        if (down && vk == 0x1B && pickHandler != null)
+        {
+            pickHandler = null;
+            BeginInvoke((Action)delegate { ShowPickCancelled(); });
+            return (IntPtr)1;
+        }
         if (!injected && state == AppState.Recording && !recorder.IsControlHotkey(vk))
         {
             recorder.TryKeyboard(data.Flags, message, vk, (ushort)data.ScanCode, (data.Flags & 1) != 0, clock.ElapsedMilliseconds);
@@ -1588,10 +1789,137 @@ internal sealed class MainForm : Form
     private IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)
     {
         if (code < 0) return Native.CallNextHookEx(mouseHook, code, wParam, lParam);
-        if (state != AppState.Recording) return Native.CallNextHookEx(mouseHook, code, wParam, lParam);
         Native.MouseHookData data = (Native.MouseHookData)Marshal.PtrToStructure(lParam, typeof(Native.MouseHookData));
-        recorder.TryMouse(data.Flags, wParam.ToInt32(), data.Point.X, data.Point.Y, (int)data.MouseData, clock.ElapsedMilliseconds);
+        int message = wParam.ToInt32();
+        hookCursorX = data.Point.X;
+        hookCursorY = data.Point.Y;
+        if (pickSwallowUp && (message == Native.WmLButtonUp || message == Native.WmRButtonUp))
+        {
+            pickSwallowUp = false;
+            return (IntPtr)1;
+        }
+        if (pickHandler != null && (message == Native.WmLButtonDown || message == Native.WmRButtonDown))
+        {
+            Action<int, int> handler = pickHandler;
+            pickHandler = null;
+            if (message == Native.WmRButtonDown)
+            {
+                pickSwallowUp = true;
+                BeginInvoke((Action)delegate { ShowPickCancelled(); });
+                return (IntPtr)1;
+            }
+            IntPtr window = Native.WindowFromPoint(data.Point);
+            IntPtr root = window == IntPtr.Zero ? IntPtr.Zero : Native.GetAncestor(window, Native.GaRoot);
+            if (IsOwnWindow(root != IntPtr.Zero ? root : window))
+            {
+                BeginInvoke((Action)delegate { ShowPickCancelled(); });
+                return Native.CallNextHookEx(mouseHook, code, wParam, lParam);
+            }
+            pickSwallowUp = true;
+            int x = data.Point.X, y = data.Point.Y;
+            BeginInvoke((Action)delegate
+            {
+                EndPickVisuals();
+                ShowPickTip(string.Format(CultureInfo.InvariantCulture, "✔ 已选取 ({0}, {1})", x, y), UiTheme.Ok, 1500);
+                handler(x, y);
+            });
+            return (IntPtr)1;
+        }
+        if (state != AppState.Recording) return Native.CallNextHookEx(mouseHook, code, wParam, lParam);
+        recorder.TryMouse(data.Flags, message, data.Point.X, data.Point.Y, (int)data.MouseData, clock.ElapsedMilliseconds);
         return Native.CallNextHookEx(mouseHook, code, wParam, lParam);
+    }
+
+    private void StartPick(string what, Action<int, int> onPicked)
+    {
+        if (state != AppState.Idle)
+        {
+            status.Text = "● 请先停止录制或播放，再取坐标";
+            status.ForeColor = UiTheme.Warn;
+            return;
+        }
+        if (delayEditIndex >= 0) CommitDelayEdit();
+        pickHandler = onPicked;
+        pickTipHideAt = 0;
+        status.Text = "◎ " + what + "：左键点击屏幕任意位置，右键或 Esc 取消";
+        status.BackColor = UiTheme.Warn;
+        status.ForeColor = Color.White;
+        pickButton.Text = "取坐标中";
+        pickButton.BackColor = UiTheme.Warn;
+        pickButton.ForeColor = Color.White;
+        UpdatePickTip();
+    }
+
+    private void UpdatePickTip()
+    {
+        Point c = Cursor.Position;
+        pickTip.ShowAt(c.X, c.Y,
+            string.Format(CultureInfo.InvariantCulture, "◎ 左键选取  X {0}, Y {1}\r\n右键 / Esc 取消", hookCursorX, hookCursorY),
+            UiTheme.Warn);
+    }
+
+    private void ShowPickTip(string text, Color back, int ms)
+    {
+        Point c = Cursor.Position;
+        pickTip.ShowAt(c.X, c.Y, text, back);
+        pickTipHideAt = clock.ElapsedMilliseconds + ms;
+    }
+
+    private void EndPickVisuals()
+    {
+        pickButton.Text = "取坐标";
+        UiTheme.StyleButton(pickButton, ButtonRole.Ghost);
+        pickTip.Hide();
+        UpdateStatus();
+    }
+
+    private void ShowPickCancelled()
+    {
+        EndPickVisuals();
+        status.Text = "● 已取消取坐标";
+    }
+
+    private void CopyPickedPoint(int x, int y)
+    {
+        string text = string.Format(CultureInfo.InvariantCulture, "{0}, {1}", x, y);
+        bool copied = true;
+        try { Clipboard.SetText(text); }
+        catch (ExternalException) { copied = false; }
+        UpdateStatus();
+        status.Text = "● 屏幕坐标 (" + text + ")" + (copied ? "，已复制" : "");
+        status.ForeColor = UiTheme.Ok;
+    }
+
+    private void EditEventPoint(MacroEvent target, int screenX, int screenY)
+    {
+        int index = script.Events.IndexOf(target);
+        if (index < 0 || state != AppState.Idle) return;
+        if (!editorExpanded) SetEditorExpanded(true);
+        int x = screenX, y = screenY;
+        if (script.CoordMode == CoordMode.Window)
+        {
+            Native.Point p = new Native.Point { X = screenX, Y = screenY };
+            IntPtr window = Native.WindowFromPoint(p);
+            IntPtr root = window == IntPtr.Zero ? IntPtr.Zero : Native.GetAncestor(window, Native.GaRoot);
+            if (root != IntPtr.Zero) window = root;
+            if (window != IntPtr.Zero && Native.ScreenToClient(window, ref p))
+            {
+                x = p.X;
+                y = p.Y;
+            }
+        }
+        ApplyEventPoint(index, x, y);
+    }
+
+    private void ApplyEventPoint(int index, int x, int y)
+    {
+        bool partner = script.SetPoint(index, x, y);
+        RefreshEventList();
+        SelectEventIndex(index);
+        UpdateStatus();
+        status.Text = string.Format(CultureInfo.InvariantCulture, "● 第 {0} 行坐标已改为 ({1}, {2})", index + 1, x, y)
+            + (partner ? "，同一次点击的弹起/按下也已同步" : "") + " · 记得保存";
+        status.ForeColor = UiTheme.Ok;
     }
 
     private void RetargetWindowUnderCursor(Native.Point point)
@@ -1636,7 +1964,59 @@ internal sealed class MainForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) timer.Dispose();
+        if (disposing)
+        {
+            timer.Dispose();
+            pickTip.Dispose();
+        }
         base.Dispose(disposing);
+    }
+}
+
+// 跟随鼠标的取坐标提示：置顶、不抢焦点、鼠标可穿透，不会挡住要点的位置
+internal sealed class PickTip : Form
+{
+    private readonly Label label = new Label();
+
+    internal PickTip()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        AutoScaleMode = AutoScaleMode.None;
+        Opacity = 0.95;
+        label.AutoSize = true;
+        label.Font = UiTheme.BodyBold;
+        label.ForeColor = Color.White;
+        label.Padding = new Padding(10, 6, 10, 6);
+        label.Location = new Point(0, 0);
+        Controls.Add(label);
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x80 | 0x20 | 0x08000000; // TOOLWINDOW | TRANSPARENT | NOACTIVATE
+            return cp;
+        }
+    }
+
+    internal void ShowAt(int cursorX, int cursorY, string text, Color back)
+    {
+        if (label.Text != text) label.Text = text;
+        BackColor = back;
+        label.BackColor = back;
+        Size size = label.PreferredSize;
+        Rectangle area = Screen.FromPoint(new Point(cursorX, cursorY)).WorkingArea;
+        int x = cursorX + 20, y = cursorY + 22;
+        if (x + size.Width > area.Right) x = cursorX - size.Width - 12;
+        if (y + size.Height > area.Bottom) y = cursorY - size.Height - 12;
+        SetBounds(x, y, size.Width, size.Height);
+        if (!Visible) Show();
     }
 }
