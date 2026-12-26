@@ -17,7 +17,8 @@ internal enum MacroEventType
     Move,
     MouseDown,
     MouseUp,
-    Wheel
+    Wheel,
+    Wait
 }
 
 internal sealed class MacroEvent
@@ -76,6 +77,9 @@ internal sealed class MacroEvent
             case MacroEventType.Wheel:
                 return string.Format(CultureInfo.InvariantCulture, "鼠标滚轮 {0}{1} ({2}, {3})",
                     Delta, Horizontal ? " 横向" : "", X, Y);
+            case MacroEventType.Wait:
+                // 纯延时步骤：不产生任何输入，只占用时间轴（间隔就是左边的间隔列）
+                return "等待（纯延时）";
             default:
                 return Type.ToString();
         }
@@ -223,6 +227,72 @@ internal sealed class MacroScript
         }
     }
 
+    // 批量改间隔：一次性算好每步的间隔再重排时间轴，避免逐条改时后面的步骤被反复平移。
+    internal void SetDelays(IList<int> indices, long delayMs)
+    {
+        if (indices == null || indices.Count == 0 || Events.Count == 0) return;
+        if (delayMs < 0) delayMs = 0;
+
+        long[] delays = new long[Events.Count];
+        for (int i = 0; i < Events.Count; i++) delays[i] = GetDelay(i);
+
+        bool changed = false;
+        for (int i = 0; i < indices.Count; i++)
+        {
+            int index = indices[i];
+            if (index < 0 || index >= Events.Count || delays[index] == delayMs) continue;
+            delays[index] = delayMs;
+            changed = true;
+        }
+        if (!changed) return;
+
+        long t = 0;
+        for (int i = 0; i < Events.Count; i++)
+        {
+            t += delays[i];
+            Events[i].T = t;
+        }
+    }
+
+    // 在 index 处插入若干步骤，每项的 DelayMs 就是它与前一步的间隔；原有步骤的相对间隔保持不变。
+    internal void InsertEvents(int index, IList<MacroEvent> items)
+    {
+        if (items == null || items.Count == 0) return;
+        if (index < 0) index = 0;
+        if (index > Events.Count) index = Events.Count;
+
+        List<MacroEvent> inserted = new List<MacroEvent>(items.Count);
+        List<long> insertedDelays = new List<long>(items.Count);
+        long prevT = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            MacroEvent source = items[i];
+            if (source == null) continue;
+            // 优先用每项的 DelayMs；没设时退回按 T 的差值（兼容直接构造事件的调用方）。
+            long delay = (source.DelaySet || source.DelayMs != 0) ? source.DelayMs : source.T - prevT;
+            prevT = source.T;
+            if (delay < 0) delay = 0;
+            MacroEvent copy = source.Clone();
+            copy.DelaySet = true;
+            copy.DelayMs = delay;
+            inserted.Add(copy);
+            insertedDelays.Add(delay);
+        }
+        if (inserted.Count == 0) return;
+
+        List<long> delays = new List<long>(Events.Count + inserted.Count);
+        for (int i = 0; i < Events.Count; i++) delays.Add(GetDelay(i));
+        Events.InsertRange(index, inserted);
+        delays.InsertRange(index, insertedDelays);
+
+        long t = 0;
+        for (int i = 0; i < Events.Count; i++)
+        {
+            t += delays[i];
+            Events[i].T = t;
+        }
+    }
+
     // Move so the item ends at finalIndex in the resulting list (0 .. Count-1).
     internal void MoveEvent(int from, int finalIndex)
     {
@@ -364,9 +434,43 @@ internal sealed class MacroScript
         return FromJson(File.ReadAllText(path, Encoding.UTF8));
     }
 
+    // 先写同目录临时文件再原子替换，写一半断电也不会把原脚本写坏；被替换的旧版本保留为同目录 .bak。
     internal void SaveFile(string path)
     {
-        File.WriteAllText(path, ToJson(), new UTF8Encoding(false));
+        if (string.IsNullOrEmpty(path)) throw new ArgumentException("脚本路径不能为空", "path");
+        string full = Path.GetFullPath(path);
+        string dir = Path.GetDirectoryName(full);
+        if (string.IsNullOrEmpty(dir)) dir = ".";
+        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+        string temp = Path.Combine(dir, Path.GetRandomFileName() + ".tmp");
+        string backup = full + ".bak";
+        byte[] data = new UTF8Encoding(false).GetBytes(ToJson());
+        try
+        {
+            using (FileStream stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(data, 0, data.Length);
+                stream.Flush(true); // 落盘后再替换，避免替换成功但内容还在缓存里
+            }
+
+            if (!File.Exists(full))
+            {
+                File.Move(temp, full);
+                return;
+            }
+
+            File.Replace(temp, full, backup, true);
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                try { File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
     }
 
     private static MacroEvent ReadEvent(JsonReader reader)
@@ -439,6 +543,7 @@ internal sealed class MacroScript
             case MacroEventType.MouseDown: return "mouseDown";
             case MacroEventType.MouseUp: return "mouseUp";
             case MacroEventType.Wheel: return "wheel";
+            case MacroEventType.Wait: return "wait";
             default: return "unknown";
         }
     }
@@ -451,6 +556,7 @@ internal sealed class MacroScript
         if (string.Equals(value, "mouseDown", StringComparison.OrdinalIgnoreCase)) return MacroEventType.MouseDown;
         if (string.Equals(value, "mouseUp", StringComparison.OrdinalIgnoreCase)) return MacroEventType.MouseUp;
         if (string.Equals(value, "wheel", StringComparison.OrdinalIgnoreCase)) return MacroEventType.Wheel;
+        if (string.Equals(value, "wait", StringComparison.OrdinalIgnoreCase)) return MacroEventType.Wait;
         throw new FormatException("Unknown event type: " + value);
     }
 

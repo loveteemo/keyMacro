@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 
 internal static class Native
 {
+    [DllImport("user32.dll")]
+    internal static extern bool IsWindowEnabled(IntPtr hwnd);
     internal const int WhKeyboardLl = 13;
     internal const int WhMouseLl = 14;
     internal const int WmKeyDown = 0x100;
@@ -40,6 +42,9 @@ internal static class Native
     internal const uint MouseeventfHwheel = 0x1000;
     internal const uint MouseeventfAbsolute = 0x8000;
     internal const uint MouseeventfVirtualdesk = 0x4000;
+
+    // 传给鼠标按键发送函数的哨兵坐标：表示只按下/弹起，不移动光标。
+    internal const int NoMoveCoord = int.MinValue;
 
     internal const int SmXvirtualscreen = 76;
     internal const int SmYvirtualscreen = 77;
@@ -266,7 +271,9 @@ internal static class Native
 
     internal static bool SendMouseButton(string button, bool down, int screenX, int screenY)
     {
-        if (!SendMouseMoveAbsolute(screenX, screenY)) return false;
+        // 紧急释放时只发按键事件，光标停在原地。
+        bool moveFirst = !(screenX == NoMoveCoord && screenY == NoMoveCoord);
+        if (moveFirst && !SendMouseMoveAbsolute(screenX, screenY)) return false;
         uint flags;
         switch ((button ?? "left").ToLowerInvariant())
         {

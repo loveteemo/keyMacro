@@ -13,7 +13,17 @@ $sources = @(
     (Join-Path $PSScriptRoot 'Recorder.cs'),
     (Join-Path $PSScriptRoot 'Player.cs'),
     (Join-Path $PSScriptRoot 'MainForm.cs'),
+    (Join-Path $PSScriptRoot 'AppSettings.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Layout.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Steps.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Hotkeys.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Playback.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Library.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Input.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Workspace.cs'),
+    (Join-Path $PSScriptRoot 'MainForm.Editing.cs'),
     (Join-Path $PSScriptRoot 'Update.cs'),
+    (Join-Path $PSScriptRoot 'SelfTests.cs'),
     (Join-Path $PSScriptRoot 'Program.cs')
 )
 $output = Join-Path $PSScriptRoot 'KeyMacro.exe'
@@ -32,7 +42,7 @@ $test = Start-Process -FilePath $testExe -ArgumentList @('--self-test', ('"' + $
 if ($test.ExitCode -ne 0) { throw "Self-test failed: $report" }
 Get-Content -LiteralPath $report
 Remove-Item -LiteralPath $testExe -Force -ErrorAction SilentlyContinue
-# 正式包：管理员清单 + Win32 图标（桌面快捷方式）+ 内嵌图标（窗体标题栏）
+# 正式包：普通权限清单 + Win32 图标（桌面快捷方式）+ 内嵌图标（窗体标题栏）
 & $compiler @cscArgs "/win32manifest:$manifest" "/win32icon:$icon" "/res:$icon,KeyMacro.app.ico" "/out:$output" $sources
 if ($LASTEXITCODE -ne 0) { throw "Compile failed: $LASTEXITCODE" }
 

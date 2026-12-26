@@ -13,7 +13,11 @@ internal sealed class Recorder
     private int lastMoveY = int.MinValue;
     private bool recordMouseMove = true;
     private long lastMoveRecordMs = -1;
+    private long lastEventMs;
+    // 键盘状态按 vk 记 scan/ext：暂停/停止时补的 KeyUp 才能和按下时完全一致。
     private readonly bool[] heldKeys = new bool[256];
+    private readonly ushort[] heldScan = new ushort[256];
+    private readonly bool[] heldExt = new bool[256];
 
     internal bool IsRecording { get { return recording; } }
     internal int Count { get { return events.Count; } }
@@ -45,8 +49,10 @@ internal sealed class Recorder
         targetWindow = windowForClientCoords;
     }
 
-    internal void Start(CoordMode mode, IntPtr windowForClientCoords)
+    // 已在录制时再调 Start 直接忽略：避免误触热键把刚录的内容清空。
+    internal bool Start(CoordMode mode, IntPtr windowForClientCoords)
     {
+        if (recording) return false;
         events.Clear();
         startedAt = -1;
         recording = true;
@@ -55,7 +61,11 @@ internal sealed class Recorder
         lastMoveX = int.MinValue;
         lastMoveY = int.MinValue;
         lastMoveRecordMs = -1;
+        lastEventMs = 0;
         Array.Clear(heldKeys, 0, heldKeys.Length);
+        Array.Clear(heldScan, 0, heldScan.Length);
+        Array.Clear(heldExt, 0, heldExt.Length);
+        return true;
     }
 
     // 热键按下时修饰键往往已经按住。把这些键补进脚本，后面的 Ctrl/Alt 组合才能录全。
@@ -79,7 +89,7 @@ internal sealed class Recorder
     {
         if (vk < 0 || vk > 255 || heldKeys[vk] || IsControlHotkey(vk)) return;
         if ((Native.GetAsyncKeyState(vk) & 0x8000) == 0) return;
-        heldKeys[vk] = true;
+        MarkHeld(vk, 0, extended);
         Append(new MacroEvent
         {
             T = Timestamp(nowMs),
@@ -90,9 +100,37 @@ internal sealed class Recorder
         });
     }
 
+    private void MarkHeld(int vk, ushort scan, bool extended)
+    {
+        heldKeys[vk] = true;
+        heldScan[vk] = scan;
+        heldExt[vk] = extended;
+    }
+
     internal List<MacroEvent> Stop()
     {
+        if (!recording) return Snapshot();
+        // 停止时仍按着的键补一条 KeyUp，回放不会卡住按键。
+        long lastT = startedAt < 0 ? 0 : lastEventMs;
+        for (int vk = 0; vk < heldKeys.Length; vk++)
+        {
+            if (!heldKeys[vk] || IsControlHotkey(vk)) continue;
+            Append(new MacroEvent
+            {
+                T = lastT,
+                Type = MacroEventType.KeyUp,
+                Vk = vk,
+                Scan = heldScan[vk],
+                Ext = heldExt[vk]
+            });
+            heldKeys[vk] = false;
+        }
         recording = false;
+        return Snapshot();
+    }
+
+    private List<MacroEvent> Snapshot()
+    {
         List<MacroEvent> copy = new List<MacroEvent>(events.Count);
         foreach (MacroEvent item in events) copy.Add(item.Clone());
         return copy;
@@ -110,7 +148,7 @@ internal sealed class Recorder
         if (down)
         {
             if (heldKeys[vk]) return true;
-            heldKeys[vk] = true;
+            MarkHeld(vk, scan, extended);
         }
         else
         {
@@ -209,6 +247,7 @@ internal sealed class Recorder
 
     private void Append(MacroEvent item)
     {
+        lastEventMs = item.T;
         events.Add(item);
     }
 }
